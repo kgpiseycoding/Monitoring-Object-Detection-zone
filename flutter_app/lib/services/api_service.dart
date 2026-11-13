@@ -1,0 +1,134 @@
+import 'dart:convert';
+
+import 'package:http/http.dart' as http;
+
+import '../models/camera.dart';
+import '../models/detection_event.dart';
+import '../models/statistics.dart';
+import '../models/zone.dart';
+
+class ApiService {
+  static const String baseUrl = 'http://127.0.0.1:8000';
+  static const Duration _timeout = Duration(seconds: 8);
+
+  static Exception _requestError(String action, http.Response response) {
+    try {
+      final body = jsonDecode(response.body);
+      if (body is Map<String, dynamic> && body['detail'] is String) {
+        return Exception('$action: ${body['detail']}');
+      }
+    } on FormatException {
+      // Use the status code below for non-JSON responses.
+    }
+    return Exception('$action (HTTP ${response.statusCode})');
+  }
+
+  static Future<List<CameraModel>> fetchCameras() async {
+    final response = await http
+        .get(Uri.parse('$baseUrl/api/cameras'))
+        .timeout(_timeout);
+    if (response.statusCode != 200) {
+      throw _requestError('Unable to load cameras', response);
+    }
+    final decoded = jsonDecode(response.body) as List<dynamic>;
+    return decoded
+        .map((item) => CameraModel.fromJson(Map<String, dynamic>.from(item)))
+        .toList();
+  }
+
+  static Future<List<ZoneModel>> fetchZones() async {
+    final response = await http.get(Uri.parse('$baseUrl/api/zones'));
+    if (response.statusCode != 200) throw Exception('Unable to load zones');
+    final decoded = jsonDecode(response.body) as List<dynamic>;
+    return decoded
+        .map((item) => ZoneModel.fromJson(Map<String, dynamic>.from(item)))
+        .toList();
+  }
+
+  static Future<List<DetectionEventModel>> fetchEvents() async {
+    final response = await http.get(Uri.parse('$baseUrl/api/events'));
+    if (response.statusCode != 200) throw Exception('Unable to load events');
+    final decoded = jsonDecode(response.body) as List<dynamic>;
+    return decoded
+        .map(
+          (item) =>
+              DetectionEventModel.fromJson(Map<String, dynamic>.from(item)),
+        )
+        .toList();
+  }
+
+  static Future<DashboardStats> fetchDashboardStats() async {
+    final response = await http.get(Uri.parse('$baseUrl/api/statistics'));
+    if (response.statusCode != 200) throw Exception('Unable to load stats');
+    final decoded = jsonDecode(response.body) as Map<String, dynamic>;
+    return DashboardStats.fromJson(decoded);
+  }
+
+  static Future<void> connectCamera(int cameraId) async {
+    final response = await http.post(
+      Uri.parse('$baseUrl/api/cameras/$cameraId/connect'),
+    );
+    if (response.statusCode != 200) throw Exception('Unable to connect camera');
+  }
+
+  static Future<void> disconnectCamera(int cameraId) async {
+    final response = await http.post(
+      Uri.parse('$baseUrl/api/cameras/$cameraId/disconnect'),
+    );
+    if (response.statusCode != 200) {
+      throw Exception('Unable to disconnect camera');
+    }
+  }
+
+  static Future<void> createCamera(Map<String, dynamic> payload) async {
+    final response = await http
+        .post(
+          Uri.parse('$baseUrl/api/cameras'),
+          headers: {'Content-Type': 'application/json'},
+          body: jsonEncode(payload),
+        )
+        .timeout(_timeout);
+    if (response.statusCode != 200 && response.statusCode != 201) {
+      throw _requestError('Unable to save camera', response);
+    }
+  }
+
+  static Future<void> createZone(Map<String, dynamic> payload) async {
+    final response = await http.post(
+      Uri.parse('$baseUrl/api/zones'),
+      headers: {'Content-Type': 'application/json'},
+      body: jsonEncode(payload),
+    );
+    if (response.statusCode != 200 && response.statusCode != 201) {
+      throw _requestError('Unable to create zone', response);
+    }
+  }
+
+  static Future<void> updateZone(
+    int zoneId,
+    Map<String, dynamic> payload,
+  ) async {
+    final response = await http.put(
+      Uri.parse('$baseUrl/api/zones/$zoneId'),
+      headers: {'Content-Type': 'application/json'},
+      body: jsonEncode(payload),
+    );
+    if (response.statusCode != 200) {
+      throw _requestError('Unable to update zone', response);
+    }
+  }
+
+  static Future<void> deleteZone(int zoneId) async {
+    final response = await http.delete(Uri.parse('$baseUrl/api/zones/$zoneId'));
+    if (response.statusCode != 200) {
+      throw _requestError('Unable to delete zone', response);
+    }
+  }
+
+  static Future<void> deleteCamera(int cameraId) async {
+    final response = await http.delete(
+      Uri.parse('$baseUrl/api/cameras/$cameraId'),
+    );
+    if (response.statusCode != 200) throw Exception('Unable to delete camera');
+  }
+}
