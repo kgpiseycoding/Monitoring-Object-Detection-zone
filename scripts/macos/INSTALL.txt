@@ -1,0 +1,21 @@
+Live Monitoring for macOS
+
+1. Drag the "Live Monitoring" folder into Applications.
+2. Open "Start Live Monitoring.app" inside that folder.
+3. Keep the Terminal window open while using the dashboard.
+
+If macOS blocks the unsigned launcher, Control-click it, choose Open, then
+choose Open again.
+
+The first launch needs Python 3.9 or later and an internet connection. It
+installs the backend dependencies in your user Library and starts the local
+API. The dashboard opens after the API is ready.
+
+The backend's database and snapshots are saved under:
+~/Library/Application Support/Live Monitoring
+
+Telegram is optional. To enable it, enter your bot token and chat ID in:
+~/Library/Application Support/Live Monitoring/.env
+
+The installer does not contain Telegram credentials. Never send or commit
+your .env file.

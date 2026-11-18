@@ -40,6 +40,8 @@ flutter run -d macos
 
 For desktop, the same app can run on Linux or Windows using the platform targets selected during scaffold.
 
+To create a macOS install image that includes the dashboard and local API, run `scripts/package_macos.sh` on a Mac. Drag the `Live Monitoring` folder from the DMG into Applications and open **Start Live Monitoring**. The first launch requires Python 3.9+ and an internet connection to install the backend dependencies; keep the Terminal window open while monitoring. The launcher creates an empty private settings file at `~/Library/Application Support/Live Monitoring/.env` and stores the database and snapshots in that folder. Telegram credentials must be entered there on the Mac that runs the app; do not include `.env` in the DMG or commit it.
+
 ## Notes
 
 - The backend includes a mock object detection fallback when YOLO models are unavailable.

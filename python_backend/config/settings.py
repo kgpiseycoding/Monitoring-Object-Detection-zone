@@ -1,8 +1,12 @@
+import os
 from pathlib import Path
 
 BASE_DIR = Path(__file__).resolve().parents[1]
-DB_PATH = BASE_DIR / 'data' / 'live_monitoring.db'
-SNAPSHOT_DIR = BASE_DIR / 'snapshots'
+DATA_DIR = Path(
+    os.environ.get('LIVE_MONITORING_DATA_DIR', str(BASE_DIR))
+)
+DB_PATH = DATA_DIR / 'data' / 'live_monitoring.db'
+SNAPSHOT_DIR = DATA_DIR / 'snapshots'
 API_HOST = '127.0.0.1'
 API_PORT = 8000
 

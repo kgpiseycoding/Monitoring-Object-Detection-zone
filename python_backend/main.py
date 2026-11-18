@@ -2,6 +2,7 @@ import asyncio
 import base64
 from datetime import datetime
 import logging
+import os
 from pathlib import Path
 import time
 
@@ -24,7 +25,13 @@ from tracking.byte_tracker import ByteTrackAdapter
 from zones.geometry import detection_is_in_zone
 from zones.manager import ZoneManager
 
-load_dotenv(Path(__file__).resolve().parent / '.env')
+data_dir = Path(
+    os.environ.get(
+        'LIVE_MONITORING_DATA_DIR',
+        str(Path(__file__).resolve().parent),
+    )
+)
+load_dotenv(data_dir / '.env')
 
 app = FastAPI(title='Live Monitoring Object Detection API')
 app.add_middleware(
