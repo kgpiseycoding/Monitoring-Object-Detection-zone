@@ -9,13 +9,17 @@ from dotenv import load_dotenv
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 
+from app_settings import app_settings
 from api.routes import router as api_router
 from camera.manager import CameraManager
 from config.settings import API_HOST, API_PORT
 from database.db import init_db
 from detection.processor import DetectionProcessor
 from events.store import EventStore
-from notifications.telegram import TelegramNotifier
+from notifications.telegram import (
+    TelegramPhotoQueue,
+    TelegramNotifier,
+)
 from tracking.byte_tracker import ByteTrackAdapter
 from zones.geometry import detection_is_in_zone
 from zones.manager import ZoneManager
@@ -40,19 +44,51 @@ telegram_notifier = TelegramNotifier()
 connected_clients = {'monitoring': set(), 'events': set()}
 last_event_at = {}
 last_telegram_at = {}
+telegram_photo_queue = TelegramPhotoQueue()
+telegram_workers = []
 logger = logging.getLogger(__name__)
+EVENT_COOLDOWN_SECONDS = 2
+TELEGRAM_SEND_INTERVAL_SECONDS = 1
 
 
 @app.on_event('startup')
 async def startup_event():
     init_db()
+    telegram_workers.append(
+        asyncio.create_task(telegram_sender_worker())
+    )
     asyncio.create_task(background_detection_loop())
+
+
+async def telegram_sender_worker():
+    while True:
+        photo, caption = await telegram_photo_queue.get()
+        try:
+            delivered = await asyncio.to_thread(
+                telegram_notifier.send_photo,
+                photo,
+                caption,
+            )
+            if not delivered:
+                logger.warning('Telegram photo was not delivered.')
+            else:
+                for ws in tuple(connected_clients['monitoring']):
+                    try:
+                        await ws.send_json({'type': 'telegram_photo_sent'})
+                    except Exception:
+                        connected_clients['monitoring'].discard(ws)
+        except Exception:
+            logger.exception('Telegram photo delivery failed unexpectedly.')
+        finally:
+            telegram_photo_queue.task_done()
+        await asyncio.sleep(TELEGRAM_SEND_INTERVAL_SECONDS)
 
 
 async def background_detection_loop():
     while True:
         try:
             cameras = camera_manager.list_cameras()
+            settings = app_settings.get()
             zones_by_camera = {}
             for zone in zone_manager.list_zones():
                 zones_by_camera.setdefault(zone['camera_id'], []).append(zone)
@@ -72,27 +108,35 @@ async def background_detection_loop():
                     camera['id'],
                     camera['source_url'],
                     camera_zones,
+                    settings['confidence_threshold'],
                 )
                 tracked = tracker.update(detections)
-                frame_payload = {
-                    'type': 'frame',
-                    'camera_id': camera['id'],
-                    'camera_name': camera['name'],
-                    'detections': [
-                        {
-                            key: value
-                            for key, value in item.items()
-                            if not key.startswith('_')
-                        }
-                        for item in tracked
-                    ],
-                    'frame': base64.b64encode(frame).decode('ascii') if frame else None,
-                }
-                for ws in tuple(connected_clients['monitoring']):
-                    try:
-                        await ws.send_json(frame_payload)
-                    except Exception:
-                        connected_clients['monitoring'].discard(ws)
+                if connected_clients['monitoring']:
+                    frame_payload = {
+                        'type': 'frame',
+                        'camera_id': camera['id'],
+                        'camera_name': camera['name'],
+                        'detections': [
+                            {
+                                key: value
+                                for key, value in item.items()
+                                if not key.startswith('_')
+                            }
+                            for item in tracked
+                        ],
+                        'frame': (
+                            base64.b64encode(frame).decode('ascii')
+                            if frame
+                            else None
+                        ),
+                    }
+                    for ws in tuple(connected_clients['monitoring']):
+                        try:
+                            await ws.send_json(frame_payload)
+                        except Exception:
+                            connected_clients['monitoring'].discard(ws)
+                if not settings['restricted_zone_protection']:
+                    continue
                 for item in tracked:
                     enabled_zones = [zone for zone in camera_zones if zone['enabled']]
                     matching_zones = [
@@ -115,41 +159,38 @@ async def background_detection_loop():
                             item['object_name'],
                         )
                         now = time.monotonic()
-                        if now - last_event_at.get(event_key, 0) < 2:
-                            continue
-                        last_event_at[event_key] = now
                         timestamp = datetime.utcnow().isoformat()
                         if create_event:
-                            payload = {
-                                'camera_id': camera['id'],
-                                'zone_id': zone['id'] if zone else None,
-                                'camera_name': camera['name'],
-                                'object_name': item['object_name'],
-                                'tracking_id': item.get('track_id', item['tracking_id']),
-                                'confidence': item.get('confidence') or 0.0,
-                                'event_type': 'ENTER',
-                                'timestamp': timestamp,
-                                'snapshot_path': '',
-                            }
-                            event_store.add_event(payload)
-                            for ws in tuple(connected_clients['events']):
-                                try:
-                                    await ws.send_json(payload)
-                                except Exception:
-                                    connected_clients['events'].discard(ws)
+                            if (
+                                now - last_event_at.get(event_key, 0)
+                                >= EVENT_COOLDOWN_SECONDS
+                            ):
+                                last_event_at[event_key] = now
+                                payload = {
+                                    'camera_id': camera['id'],
+                                    'zone_id': zone['id'] if zone else None,
+                                    'camera_name': camera['name'],
+                                    'zone_name': zone['name'] if zone else 'Outside zones',
+                                    'object_name': item['object_name'],
+                                    'tracking_id': item.get('track_id', item['tracking_id']),
+                                    'confidence': item.get('confidence') or 0.0,
+                                    'event_type': 'ENTER',
+                                    'timestamp': timestamp,
+                                    'snapshot_path': None,
+                                }
+                                saved_event = event_store.add_event(
+                                    payload,
+                                    snapshot_bytes=item.get('_snapshot_jpeg') or frame,
+                                )
+                                payload['id'] = saved_event['id']
+                                payload['snapshot_path'] = saved_event['snapshot_path']
+                                for ws in tuple(connected_clients['events']):
+                                    try:
+                                        await ws.send_json(payload)
+                                    except Exception:
+                                        connected_clients['events'].discard(ws)
 
                         if send_telegram:
-                            telegram_event_key = (
-                                camera['id'],
-                                zone['id'],
-                                item['object_name'],
-                            )
-                            if now - last_telegram_at.get(
-                                telegram_event_key,
-                                0,
-                            ) < 30:
-                                continue
-                            last_telegram_at[telegram_event_key] = now
                             caption = (
                                 f"{item['object_name']} detected in {zone['name']}\n"
                                 f"Camera: {camera['name']}\n"
@@ -160,18 +201,40 @@ async def background_detection_loop():
                                 )
                                 + f"Time: {timestamp}"
                             )
-                            await asyncio.to_thread(
-                                telegram_notifier.send_photo,
-                                item.get('_snapshot_jpeg'),
-                                caption,
-                            )
+                            photo = item.get('_snapshot_jpeg')
+                            last_sent_at = last_telegram_at.get(event_key)
+                            if (
+                                last_sent_at is not None
+                                and now - last_sent_at
+                                < EVENT_COOLDOWN_SECONDS
+                            ):
+                                continue
+                            if photo:
+                                if telegram_notifier.enabled:
+                                    telegram_photo_queue.put_photo_nowait(
+                                        photo, caption
+                                    )
+                                    last_telegram_at[event_key] = now
+                            else:
+                                logger.warning(
+                                    'No detection photo was available for '
+                                    'camera %s, zone %s, object %s.',
+                                    camera['id'],
+                                    zone['id'],
+                                    item['object_name'],
+                                )
         except Exception:
             logger.exception('Detection loop iteration failed')
-        await asyncio.sleep(0.1)
+        await asyncio.sleep(0.01 if connected_camera_ids else 0.1)
 
 
 @app.on_event('shutdown')
-def shutdown_event():
+async def shutdown_event():
+    for worker in telegram_workers:
+        worker.cancel()
+    if telegram_workers:
+        await asyncio.gather(*telegram_workers, return_exceptions=True)
+    telegram_workers.clear()
     processor.close()
 
 

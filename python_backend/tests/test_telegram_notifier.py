@@ -2,7 +2,25 @@ import os
 import unittest
 from unittest.mock import Mock, patch
 
-from notifications.telegram import TelegramNotifier
+from notifications.telegram import (
+    TelegramPhotoQueue,
+    TelegramNotifier,
+)
+
+
+class TelegramPhotoQueueTests(unittest.TestCase):
+    def test_queues_every_photo_in_fifo_order(self):
+        queue = TelegramPhotoQueue()
+        queue.put_photo_nowait(b'first-photo', 'first')
+        queue.put_photo_nowait(b'second-photo', 'second')
+        queue.put_photo_nowait(b'third-photo', 'third')
+
+        self.assertEqual(queue.qsize(), 3)
+        self.assertEqual(queue.get_nowait(), (b'first-photo', 'first'))
+        self.assertEqual(queue.get_nowait(), (b'second-photo', 'second'))
+        self.assertEqual(queue.get_nowait(), (b'third-photo', 'third'))
+        for _ in range(3):
+            queue.task_done()
 
 
 class TelegramNotifierTests(unittest.TestCase):

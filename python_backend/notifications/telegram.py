@@ -1,3 +1,4 @@
+import asyncio
 import logging
 import os
 
@@ -5,6 +6,14 @@ import httpx
 
 
 logger = logging.getLogger(__name__)
+
+
+class TelegramPhotoQueue(asyncio.Queue):
+    def __init__(self):
+        super().__init__()
+
+    def put_photo_nowait(self, photo, caption):
+        self.put_nowait((photo, caption))
 
 
 class TelegramNotifier:

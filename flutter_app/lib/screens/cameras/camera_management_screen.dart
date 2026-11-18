@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
+import '../../models/camera.dart';
 import '../../providers/dashboard_provider.dart';
 
 class CameraManagementScreen extends StatelessWidget {
@@ -22,11 +23,17 @@ class CameraManagementScreen extends StatelessWidget {
                 style: Theme.of(context).textTheme.headlineMedium,
               ),
               const Spacer(),
+              IconButton(
+                tooltip: 'Refresh cameras',
+                onPressed: provider.loadData,
+                icon: const Icon(Icons.refresh),
+              ),
+              const SizedBox(width: 8),
               ElevatedButton.icon(
                 onPressed: () {
                   showDialog(
                     context: context,
-                    builder: (_) => _AddCameraDialog(
+                    builder: (_) => _CameraDialog(
                       onSave: (name, url, type) => provider.addCamera(
                         name: name,
                         sourceUrl: url,
@@ -82,7 +89,20 @@ class CameraManagementScreen extends StatelessWidget {
                           ),
                           const SizedBox(width: 10),
                           IconButton(
-                            onPressed: () {},
+                            onPressed: () {
+                              showDialog(
+                                context: context,
+                                builder: (_) => _CameraDialog(
+                                  camera: camera,
+                                  onSave: (name, url, type) => provider.updateCamera(
+                                    cameraId: camera.id,
+                                    name: name,
+                                    sourceUrl: url,
+                                    cameraType: type,
+                                  ),
+                                ),
+                              );
+                            },
                             icon: const Icon(Icons.edit),
                           ),
                           IconButton(
@@ -102,21 +122,30 @@ class CameraManagementScreen extends StatelessWidget {
   }
 }
 
-class _AddCameraDialog extends StatefulWidget {
+class _CameraDialog extends StatefulWidget {
+  final CameraModel? camera;
   final Future<void> Function(String name, String url, String type) onSave;
 
-  const _AddCameraDialog({required this.onSave});
+  const _CameraDialog({this.camera, required this.onSave});
 
   @override
-  State<_AddCameraDialog> createState() => _AddCameraDialogState();
+  State<_CameraDialog> createState() => _CameraDialogState();
 }
 
-class _AddCameraDialogState extends State<_AddCameraDialog> {
-  final nameController = TextEditingController();
-  final urlController = TextEditingController();
-  String type = 'rtsp';
+class _CameraDialogState extends State<_CameraDialog> {
+  late final TextEditingController nameController;
+  late final TextEditingController urlController;
+  late String type;
   bool saving = false;
   String? error;
+
+  @override
+  void initState() {
+    super.initState();
+    nameController = TextEditingController(text: widget.camera?.name ?? '');
+    urlController = TextEditingController(text: widget.camera?.sourceUrl ?? '');
+    type = widget.camera?.cameraType ?? 'rtsp';
+  }
 
   @override
   void dispose() {
@@ -128,7 +157,7 @@ class _AddCameraDialogState extends State<_AddCameraDialog> {
   @override
   Widget build(BuildContext context) {
     return AlertDialog(
-      title: const Text('Add camera'),
+      title: Text(widget.camera == null ? 'Add camera' : 'Edit camera'),
       content: SizedBox(
         width: 420,
         child: Column(

@@ -1,6 +1,10 @@
 from datetime import datetime
+import logging
 
 from database.db import get_connection
+from config.settings import SNAPSHOT_DIR
+
+logger = logging.getLogger(__name__)
 
 
 class EventStore:
@@ -26,7 +30,7 @@ class EventStore:
             ''', (event_id,)).fetchone()
             return dict(row) if row else None
 
-    def add_event(self, payload: dict):
+    def add_event(self, payload: dict, snapshot_bytes=None):
         with get_connection() as conn:
             cursor = conn.execute(
                 '''
@@ -44,6 +48,29 @@ class EventStore:
                     payload.get('snapshot_path'),
                 ),
             )
+            event_id = cursor.lastrowid
+            snapshot_path = None
+            if snapshot_bytes:
+                filename = f'event_{event_id}.jpg'
+                path = SNAPSHOT_DIR / filename
+                temporary_path = SNAPSHOT_DIR / f'.{filename}.tmp'
+                try:
+                    temporary_path.write_bytes(snapshot_bytes)
+                    temporary_path.replace(path)
+                    snapshot_path = filename
+                    conn.execute(
+                        'UPDATE detection_events SET snapshot_path = ? WHERE id = ?',
+                        (snapshot_path, event_id),
+                    )
+                except OSError:
+                    logger.exception(
+                        'Unable to save snapshot for detection event %s',
+                        event_id,
+                    )
+                    temporary_path.unlink(missing_ok=True)
             conn.commit()
-            row = conn.execute('SELECT * FROM detection_events WHERE id = ?', (cursor.lastrowid,)).fetchone()
+            row = conn.execute(
+                'SELECT * FROM detection_events WHERE id = ?',
+                (event_id,),
+            ).fetchone()
             return dict(row)

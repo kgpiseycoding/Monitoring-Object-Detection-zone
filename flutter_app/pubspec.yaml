@@ -1,24 +1,26 @@
-name: live_monitoring
+name: "live_monitoring"
 description: "Professional live monitoring object detection dashboard."
-publish_to: 'none'
-version: 1.0.0+1
-
+publish_to: "none"
+version: "1.0.0+1"
 environment:
-  sdk: ^3.13.4
-
+  sdk: "^3.13.4"
 dependencies:
   flutter:
-    sdk: flutter
-  cupertino_icons: ^1.0.8
-  http: ^1.0.0
-  provider: ^6.1.2
-  web_socket_channel: ^3.0.0
-  intl: ^0.19.0
-
+    sdk: "flutter"
+  cupertino_icons: "^1.0.8"
+  http: "^1.0.0"
+  provider: "^6.1.2"
+  web_socket_channel: "^3.0.0"
+  intl: "^0.19.0"
+  audioplayers: "^6.8.1"
+  inno_build: "^0.4.0"
 dev_dependencies:
   flutter_test:
-    sdk: flutter
-  flutter_lints: ^6.0.0
-
+    sdk: "flutter"
+  flutter_lints: "^6.0.0"
 flutter:
   uses-material-design: true
+  assets:
+    - "assets/sounds/detection_alert.wav"
+inno_build:
+  app_id: "b9a75888-7b68-4d5e-92dc-4706fb7b2c0e"

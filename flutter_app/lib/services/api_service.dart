@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'package:http/http.dart' as http;
 
+import '../models/app_settings.dart';
 import '../models/camera.dart';
 import '../models/detection_event.dart';
 import '../models/statistics.dart';
@@ -36,6 +37,36 @@ class ApiService {
         .toList();
   }
 
+  static Future<AppSettingsModel> fetchSettings() async {
+    final response = await http
+        .get(Uri.parse('$baseUrl/api/settings'))
+        .timeout(_timeout);
+    if (response.statusCode != 200) {
+      throw _requestError('Unable to load settings', response);
+    }
+    return AppSettingsModel.fromJson(
+      jsonDecode(response.body) as Map<String, dynamic>,
+    );
+  }
+
+  static Future<AppSettingsModel> updateSettings(
+    Map<String, dynamic> changes,
+  ) async {
+    final response = await http
+        .put(
+          Uri.parse('$baseUrl/api/settings'),
+          headers: {'Content-Type': 'application/json'},
+          body: jsonEncode(changes),
+        )
+        .timeout(_timeout);
+    if (response.statusCode != 200) {
+      throw _requestError('Unable to save settings', response);
+    }
+    return AppSettingsModel.fromJson(
+      jsonDecode(response.body) as Map<String, dynamic>,
+    );
+  }
+
   static Future<List<ZoneModel>> fetchZones() async {
     final response = await http.get(Uri.parse('$baseUrl/api/zones'));
     if (response.statusCode != 200) throw Exception('Unable to load zones');
@@ -56,6 +87,9 @@ class ApiService {
         )
         .toList();
   }
+
+  static String eventSnapshotUrl(int eventId) =>
+      '$baseUrl/api/events/$eventId/snapshot';
 
   static Future<DashboardStats> fetchDashboardStats() async {
     final response = await http.get(Uri.parse('$baseUrl/api/statistics'));
@@ -90,6 +124,22 @@ class ApiService {
         .timeout(_timeout);
     if (response.statusCode != 200 && response.statusCode != 201) {
       throw _requestError('Unable to save camera', response);
+    }
+  }
+
+  static Future<void> updateCamera(
+    int cameraId,
+    Map<String, dynamic> payload,
+  ) async {
+    final response = await http
+        .put(
+          Uri.parse('$baseUrl/api/cameras/$cameraId'),
+          headers: {'Content-Type': 'application/json'},
+          body: jsonEncode(payload),
+        )
+        .timeout(_timeout);
+    if (response.statusCode != 200) {
+      throw _requestError('Unable to update camera', response);
     }
   }
 

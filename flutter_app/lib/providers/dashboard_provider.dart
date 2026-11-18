@@ -1,5 +1,6 @@
 import 'package:flutter/foundation.dart';
 
+import '../models/app_settings.dart';
 import '../models/camera.dart';
 import '../models/detection_event.dart';
 import '../models/statistics.dart';
@@ -10,6 +11,7 @@ class DashboardProvider extends ChangeNotifier {
   final List<CameraModel> _cameras = [];
   final List<ZoneModel> _zones = [];
   final List<DetectionEventModel> _events = [];
+  AppSettingsModel _appSettings = const AppSettingsModel();
 
   DashboardStats _stats = const DashboardStats(
     totalCameras: 0,
@@ -29,6 +31,7 @@ class DashboardProvider extends ChangeNotifier {
   List<CameraModel> get cameras => _cameras;
   List<ZoneModel> get zones => _zones;
   List<DetectionEventModel> get events => _events;
+  AppSettingsModel get appSettings => _appSettings;
   DashboardStats get stats => _stats;
   bool get loading => _loading;
   String? get error => _error;
@@ -42,6 +45,7 @@ class DashboardProvider extends ChangeNotifier {
       final zones = await ApiService.fetchZones();
       final events = await ApiService.fetchEvents();
       final stats = await ApiService.fetchDashboardStats();
+      final appSettings = await ApiService.fetchSettings();
       _cameras
         ..clear()
         ..addAll(cameras);
@@ -52,12 +56,18 @@ class DashboardProvider extends ChangeNotifier {
         ..clear()
         ..addAll(events);
       _stats = stats;
+      _appSettings = appSettings;
     } catch (error) {
       _error = error.toString();
     } finally {
       _loading = false;
       notifyListeners();
     }
+  }
+
+  Future<void> updateAppSettings(Map<String, dynamic> changes) async {
+    _appSettings = await ApiService.updateSettings(changes);
+    notifyListeners();
   }
 
   Future<void> toggleCamera(int cameraId, {required bool connect}) async {
@@ -83,6 +93,25 @@ class DashboardProvider extends ChangeNotifier {
     if (_error != null) {
       throw Exception(
         'Camera was saved, but the camera list could not be refreshed: $_error',
+      );
+    }
+  }
+
+  Future<void> updateCamera({
+    required int cameraId,
+    required String name,
+    required String sourceUrl,
+    required String cameraType,
+  }) async {
+    await ApiService.updateCamera(cameraId, {
+      'name': name,
+      'source_url': sourceUrl,
+      'camera_type': cameraType,
+    });
+    await loadData();
+    if (_error != null) {
+      throw Exception(
+        'Camera was updated, but the camera list could not be refreshed: $_error',
       );
     }
   }

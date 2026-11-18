@@ -1,7 +1,12 @@
+from typing import Optional
+
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
+from fastapi.responses import FileResponse
 
+from app_settings import app_settings
 from camera.manager import CameraManager
+from config.settings import SNAPSHOT_DIR
 from events.store import EventStore
 from zones.manager import ZoneManager
 
@@ -29,9 +34,32 @@ class ZoneCreate(BaseModel):
     telegram_enabled: bool = False
 
 
+class SettingsUpdate(BaseModel):
+    alert_notifications: Optional[bool] = None
+    restricted_zone_protection: Optional[bool] = None
+    confidence_threshold: Optional[float] = Field(
+        default=None,
+        ge=0.05,
+        le=0.95,
+    )
+
+
 @router.get('/cameras')
 def list_cameras():
     return camera_manager.list_cameras()
+
+
+@router.get('/settings')
+def get_settings():
+    return app_settings.get()
+
+
+@router.put('/settings')
+def update_settings(payload: SettingsUpdate):
+    try:
+        return app_settings.update(payload.model_dump(exclude_none=True))
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
 
 
 @router.post('/cameras')
@@ -111,6 +139,23 @@ def get_event(event_id: int):
     if event is None:
         raise HTTPException(status_code=404, detail='Event not found')
     return event
+
+
+@router.get('/events/{event_id}/snapshot')
+def get_event_snapshot(event_id: int):
+    event = event_store.get_event(event_id)
+    if event is None:
+        raise HTTPException(status_code=404, detail='Event not found')
+    filename = event.get('snapshot_path')
+    if not filename:
+        raise HTTPException(
+            status_code=404,
+            detail='No snapshot is available for this event',
+        )
+    path = (SNAPSHOT_DIR / filename).resolve()
+    if path.parent != SNAPSHOT_DIR.resolve() or not path.is_file():
+        raise HTTPException(status_code=404, detail='Snapshot not found')
+    return FileResponse(path, media_type='image/jpeg')
 
 
 @router.get('/statistics')

@@ -36,8 +36,31 @@ class DetectionEventModel {
       trackingId: json['tracking_id'] as int? ?? 0,
       eventType: json['event_type'] ?? 'ENTER',
       confidence: (json['confidence'] ?? 0.0).toDouble(),
-      timestamp: DateTime.tryParse(json['timestamp'] ?? '') ?? DateTime.now(),
+      timestamp: _parseEventTimestamp(json['timestamp']),
       snapshotPath: json['snapshot_path'] ?? '',
     );
   }
+}
+
+DateTime _parseEventTimestamp(Object? value) {
+  if (value is! String) return DateTime.now();
+  final parsed = DateTime.tryParse(value);
+  if (parsed == null) return DateTime.now();
+
+  final hasTimezone = RegExp(
+    r'(?:Z|[+-]\d{2}:?\d{2})$',
+    caseSensitive: false,
+  ).hasMatch(value);
+  if (hasTimezone) return parsed;
+
+  return DateTime.utc(
+    parsed.year,
+    parsed.month,
+    parsed.day,
+    parsed.hour,
+    parsed.minute,
+    parsed.second,
+    parsed.millisecond,
+    parsed.microsecond,
+  );
 }

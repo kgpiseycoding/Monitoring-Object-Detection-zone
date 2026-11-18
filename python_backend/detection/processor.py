@@ -1,21 +1,67 @@
+import os
+import threading
+
 import cv2
 import numpy as np
-import threading
+import torch
 
 from ultralytics import YOLO
 
 from zones.geometry import detection_is_in_zone
 
+_FACE_DETECTION_MAX_DIMENSION = 960
+_FACE_DETECTION_MIN_SIZE = 32
+_DETECTION_IMAGE_SIZE = 512
+
+
+def _select_inference_device():
+    if torch.cuda.is_available():
+        return 'cuda'
+    mps = getattr(torch.backends, 'mps', None)
+    if mps is not None and mps.is_available():
+        return 'mps'
+    return 'cpu'
+
+
+_DETECTION_DEVICE = _select_inference_device()
+
+
+class _CameraCapture:
+    def __init__(self, source, capture):
+        self.source = source
+        self.capture = capture
+        self.latest_frame = None
+        self.stop_event = threading.Event()
+        self.frame_ready = threading.Event()
+        self.thread = None
+
 
 class DetectionProcessor:
     def __init__(self):
         self.model = YOLO('yolo11n.pt')
+        self.model.predict(
+            source=np.zeros((720, 1280, 3), dtype=np.uint8),
+            conf=0.25,
+            imgsz=_DETECTION_IMAGE_SIZE,
+            device=_DETECTION_DEVICE,
+            verbose=False,
+        )
         cascade_path = (
-            cv2.data.haarcascades + 'haarcascade_frontalface_default.xml'
+            cv2.data.haarcascades + 'haarcascade_frontalface_alt2.xml'
         )
         self._face_cascade = cv2.CascadeClassifier(cascade_path)
         if self._face_cascade.empty():
             raise RuntimeError(f'Unable to load face detector: {cascade_path}')
+        profile_cascade_path = (
+            cv2.data.haarcascades + 'haarcascade_profileface.xml'
+        )
+        self._profile_face_cascade = cv2.CascadeClassifier(
+            profile_cascade_path
+        )
+        if self._profile_face_cascade.empty():
+            raise RuntimeError(
+                f'Unable to load face detector: {profile_cascade_path}'
+            )
         self._captures = {}
         self._capture_lock = threading.Lock()
         self._inference_lock = threading.Lock()
@@ -24,7 +70,13 @@ class DetectionProcessor:
         detections, _ = self.process(camera_id, source_url)
         return detections
 
-    def process(self, camera_id: int, source_url: str, zones=None):
+    def process(
+        self,
+        camera_id: int,
+        source_url: str,
+        zones=None,
+        confidence_threshold=0.25,
+    ):
         frame = self._read_frame(camera_id, source_url)
         if frame is None:
             return [], None
@@ -33,8 +85,9 @@ class DetectionProcessor:
         with self._inference_lock:
             results = self.model.predict(
                 source=frame,
-                conf=0.35,
-                imgsz=640,
+                conf=confidence_threshold,
+                imgsz=_DETECTION_IMAGE_SIZE,
+                device=_DETECTION_DEVICE,
                 verbose=False,
             )
 
@@ -78,20 +131,65 @@ class DetectionProcessor:
                         y1,
                         x2,
                         y2,
+                        padding=0.3 if detection['object_name'] == 'person' else 0.15,
                     )
                 detections.append(detection)
 
         if face_detection_enabled:
             gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
-            faces = self._face_cascade.detectMultiScale(
+            detection_scale = min(
+                1.0,
+                _FACE_DETECTION_MAX_DIMENSION / max(frame_width, frame_height),
+            )
+            face_detection_width = max(1, round(frame_width * detection_scale))
+            face_detection_height = max(1, round(frame_height * detection_scale))
+            scale_x = frame_width / face_detection_width
+            scale_y = frame_height / face_detection_height
+            if detection_scale < 1:
+                gray = cv2.resize(
+                    gray,
+                    (face_detection_width, face_detection_height),
+                    interpolation=cv2.INTER_AREA,
+                )
+            face_detection_options = {
+                'scaleFactor': 1.08,
+                'minNeighbors': 5,
+                'minSize': (
+                    max(1, round(_FACE_DETECTION_MIN_SIZE / scale_x)),
+                    max(1, round(_FACE_DETECTION_MIN_SIZE / scale_y)),
+                ),
+            }
+            frontal_faces = self._face_cascade.detectMultiScale(
                 gray,
-                scaleFactor=1.1,
-                minNeighbors=5,
-                minSize=(30, 30),
+                **face_detection_options,
+            )
+            profile_faces = self._profile_face_cascade.detectMultiScale(
+                gray,
+                **face_detection_options,
+            )
+            flipped_profile_faces = self._profile_face_cascade.detectMultiScale(
+                cv2.flip(gray, 1),
+                **face_detection_options,
+            )
+            faces = _deduplicate_face_boxes(
+                [
+                    *frontal_faces,
+                    *profile_faces,
+                    *[
+                        (
+                            face_detection_width - x - width,
+                            y,
+                            width,
+                            height,
+                        )
+                        for x, y, width, height in flipped_profile_faces
+                    ],
+                ]
             )
             for x, y, width, height in faces:
-                x1, y1 = float(x), float(y)
-                x2, y2 = float(x + width), float(y + height)
+                x1, y1 = float(round(x * scale_x)), float(round(y * scale_y))
+                x2 = float(round((x + width) * scale_x))
+                y2 = float(round((y + height) * scale_y))
                 detection = {
                     'camera_id': camera_id,
                     'object_name': 'face',
@@ -119,11 +217,21 @@ class DetectionProcessor:
                         y1,
                         x2,
                         y2,
-                        padding=0.2,
+                        padding=0.35,
                     )
                 detections.append(detection)
 
         for detection in detections:
+            detection['in_alert_zone'] = any(
+                zone.get('enabled', True)
+                and zone.get('alert_enabled', True)
+                and (
+                    not zone.get('selected_categories')
+                    or detection['object_name'] in zone['selected_categories']
+                )
+                and detection_is_in_zone(detection, zone)
+                for zone in zones or []
+            )
             x1, y1, x2, y2 = map(int, detection['bbox'])
             color = (74, 222, 128)
             label = detection['object_name']
@@ -182,11 +290,27 @@ class DetectionProcessor:
         source = int(source_url) if source_url.isdecimal() else source_url
         with self._capture_lock:
             entry = self._captures.get(camera_id)
-            if entry is None or entry[0] != source:
+            if entry is None or entry.source != source:
                 if entry is not None:
-                    entry[1].release()
+                    entry.stop_event.set()
+                    entry.capture.release()
                 if isinstance(source, int):
                     capture = cv2.VideoCapture(source, cv2.CAP_AVFOUNDATION)
+                elif source.lower().startswith(('rtsp://', 'rtsps://')):
+                    os.environ.setdefault(
+                        'OPENCV_FFMPEG_CAPTURE_OPTIONS',
+                        'rtsp_transport;tcp',
+                    )
+                    capture = cv2.VideoCapture(
+                        source,
+                        cv2.CAP_FFMPEG,
+                        [
+                            cv2.CAP_PROP_OPEN_TIMEOUT_MSEC,
+                            5000,
+                            cv2.CAP_PROP_READ_TIMEOUT_MSEC,
+                            5000,
+                        ],
+                    )
                 else:
                     capture = cv2.VideoCapture(source)
                 capture.set(cv2.CAP_PROP_BUFFERSIZE, 1)
@@ -194,29 +318,66 @@ class DetectionProcessor:
                     capture.release()
                     self._captures.pop(camera_id, None)
                     return None
-                self._captures[camera_id] = (source, capture)
-            capture = self._captures[camera_id][1]
+                entry = _CameraCapture(source, capture)
+                self._captures[camera_id] = entry
+                entry.thread = threading.Thread(
+                    target=self._capture_frames,
+                    args=(camera_id, entry),
+                    daemon=True,
+                )
+                entry.thread.start()
 
-        ok, frame = capture.read()
-        if not ok:
-            with self._capture_lock:
-                capture.release()
+        entry.frame_ready.wait(timeout=1)
+        with self._capture_lock:
+            if self._captures.get(camera_id) is not entry:
+                return None
+            if not entry.thread.is_alive():
                 self._captures.pop(camera_id, None)
-            return None
-        return frame
+                entry.stop_event.set()
+                entry.capture.release()
+                return None
+            frame = entry.latest_frame
+        return frame.copy() if frame is not None else None
+
+    def _capture_frames(self, camera_id: int, entry: _CameraCapture):
+        while not entry.stop_event.is_set():
+            ok, frame = entry.capture.read()
+            with self._capture_lock:
+                if self._captures.get(camera_id) is not entry:
+                    return
+                if not ok:
+                    entry.latest_frame = None
+                    entry.frame_ready.set()
+                    return
+                entry.latest_frame = frame
+                entry.frame_ready.set()
 
     def release(self, camera_id: int):
         with self._capture_lock:
             entry = self._captures.pop(camera_id, None)
             if entry is not None:
-                entry[1].release()
+                entry.stop_event.set()
+                entry.capture.release()
+        if (
+            entry is not None
+            and entry.thread is not None
+            and entry.thread is not threading.current_thread()
+        ):
+            entry.thread.join(timeout=1)
 
     def close(self):
         with self._capture_lock:
             entries = list(self._captures.values())
             self._captures.clear()
-        for _, capture in entries:
-            capture.release()
+            for entry in entries:
+                entry.stop_event.set()
+                entry.capture.release()
+        for entry in entries:
+            if (
+                entry.thread is not None
+                and entry.thread is not threading.current_thread()
+            ):
+                entry.thread.join(timeout=1)
 
 
 def _zone_points(coordinates, zone_type):
@@ -226,6 +387,34 @@ def _zone_points(coordinates, zone_type):
     if zone_type == 'polygon' and len(coordinates) >= 6 and len(coordinates) % 2 == 0:
         return list(zip(coordinates[::2], coordinates[1::2]))
     return []
+
+
+def _deduplicate_face_boxes(boxes):
+    unique_boxes = []
+    for box in boxes:
+        x, y, width, height = map(int, box)
+        if not any(
+            _face_box_iou((x, y, width, height), existing) >= 0.3
+            for existing in unique_boxes
+        ):
+            unique_boxes.append((x, y, width, height))
+    return unique_boxes
+
+
+def _face_box_iou(first, second):
+    first_x, first_y, first_width, first_height = first
+    second_x, second_y, second_width, second_height = second
+    left = max(first_x, second_x)
+    top = max(first_y, second_y)
+    right = min(first_x + first_width, second_x + second_width)
+    bottom = min(first_y + first_height, second_y + second_height)
+    intersection = max(0, right - left) * max(0, bottom - top)
+    union = (
+        first_width * first_height
+        + second_width * second_height
+        - intersection
+    )
+    return intersection / union if union else 0
 
 
 def _zone_color(color):
@@ -250,6 +439,6 @@ def _encode_detection_crop(frame, x1, y1, x2, y2, padding=0):
     encoded, image = cv2.imencode(
         '.jpg',
         frame[top:bottom, left:right],
-        [int(cv2.IMWRITE_JPEG_QUALITY), 85],
+        [int(cv2.IMWRITE_JPEG_QUALITY), 95],
     )
     return image.tobytes() if encoded else None

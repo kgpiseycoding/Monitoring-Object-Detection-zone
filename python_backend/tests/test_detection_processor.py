@@ -1,6 +1,7 @@
+import os
 import threading
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 import cv2
 import numpy as np
@@ -9,6 +10,24 @@ from detection.processor import DetectionProcessor
 
 
 class DetectionProcessorTests(unittest.TestCase):
+    @patch('detection.processor.cv2.CascadeClassifier')
+    @patch('detection.processor.YOLO')
+    def test_warms_model_during_processor_initialization(
+        self,
+        yolo,
+        cascade_classifier,
+    ):
+        model = Mock()
+        yolo.return_value = model
+        cascade_classifier.return_value.empty.return_value = False
+
+        DetectionProcessor()
+
+        warmup = model.predict.call_args
+        self.assertEqual(warmup.kwargs['imgsz'], 512)
+        self.assertEqual(warmup.kwargs['conf'], 0.25)
+        self.assertEqual(warmup.kwargs['source'].shape, (720, 1280, 3))
+
     def test_keeps_detections_from_all_model_classes(self):
         boxes = [
             Mock(
@@ -22,6 +41,9 @@ class DetectionProcessorTests(unittest.TestCase):
         processor = DetectionProcessor.__new__(DetectionProcessor)
         processor.model = Mock(predict=Mock(return_value=[result]))
         processor._face_cascade = Mock(
+            detectMultiScale=Mock(return_value=[])
+        )
+        processor._profile_face_cascade = Mock(
             detectMultiScale=Mock(return_value=[])
         )
         processor._inference_lock = threading.Lock()
@@ -52,9 +74,58 @@ class DetectionProcessorTests(unittest.TestCase):
             np.frombuffer(detections[0]['_snapshot_jpeg'], dtype=np.uint8),
             cv2.IMREAD_COLOR,
         )
-        self.assertEqual(crop.shape[:2], (20, 20))
+        self.assertEqual(crop.shape[:2], (32, 32))
         self.assertNotIn('classes', processor.model.predict.call_args.kwargs)
+        self.assertEqual(processor.model.predict.call_args.kwargs['conf'], 0.25)
+        self.assertEqual(processor.model.predict.call_args.kwargs['imgsz'], 512)
+        self.assertIn('device', processor.model.predict.call_args.kwargs)
         self.assertIsNotNone(frame)
+
+    def test_marks_alerts_only_for_selected_objects_inside_enabled_zone(self):
+        boxes = [
+            Mock(
+                xyxy=[np.array(bbox)],
+                cls=[np.array(class_id)],
+                conf=[np.array(0.9)],
+            )
+            for class_id, bbox in (
+                (0, [10, 10, 30, 30]),
+                (16, [10, 10, 30, 30]),
+                (0, [70, 70, 90, 90]),
+            )
+        ]
+        result = Mock(names={0: 'person', 16: 'dog'}, boxes=boxes)
+        processor = DetectionProcessor.__new__(DetectionProcessor)
+        processor.model = Mock(predict=Mock(return_value=[result]))
+        processor._face_cascade = Mock(
+            detectMultiScale=Mock(return_value=[])
+        )
+        processor._profile_face_cascade = Mock(
+            detectMultiScale=Mock(return_value=[])
+        )
+        processor._inference_lock = threading.Lock()
+        processor._read_frame = Mock(
+            return_value=np.zeros((100, 100, 3), dtype=np.uint8)
+        )
+
+        detections, _ = processor.process(
+            1,
+            '0',
+            [
+                {
+                    'zone_type': 'rectangle',
+                    'coordinates': [0.1, 0.1, 0.4, 0.4],
+                    'enabled': True,
+                    'alert_enabled': True,
+                    'selected_categories': ['person'],
+                }
+            ],
+        )
+
+        self.assertEqual(
+            [item['in_alert_zone'] for item in detections],
+            [True, False, False],
+        )
 
     def test_only_captures_crop_for_telegram_enabled_matching_zone(self):
         boxes = [
@@ -68,6 +139,9 @@ class DetectionProcessorTests(unittest.TestCase):
         processor = DetectionProcessor.__new__(DetectionProcessor)
         processor.model = Mock(predict=Mock(return_value=[result]))
         processor._face_cascade = Mock(
+            detectMultiScale=Mock(return_value=[])
+        )
+        processor._profile_face_cascade = Mock(
             detectMultiScale=Mock(return_value=[])
         )
         processor._inference_lock = threading.Lock()
@@ -96,7 +170,10 @@ class DetectionProcessorTests(unittest.TestCase):
         processor = DetectionProcessor.__new__(DetectionProcessor)
         processor.model = Mock(predict=Mock(return_value=[result]))
         processor._face_cascade = Mock(
-            detectMultiScale=Mock(return_value=np.array([[30, 20, 20, 20]]))
+            detectMultiScale=Mock(return_value=np.array([[20, 10, 40, 40]]))
+        )
+        processor._profile_face_cascade = Mock(
+            detectMultiScale=Mock(return_value=[])
         )
         processor._inference_lock = threading.Lock()
         processor._read_frame = Mock(
@@ -123,8 +200,122 @@ class DetectionProcessorTests(unittest.TestCase):
             np.frombuffer(detections[0]['_snapshot_jpeg'], dtype=np.uint8),
             cv2.IMREAD_COLOR,
         )
-        self.assertEqual(crop.shape[:2], (28, 28))
+        self.assertEqual(crop.shape[:2], (64, 68))
         processor._face_cascade.detectMultiScale.assert_called_once()
+        self.assertEqual(
+            processor._profile_face_cascade.detectMultiScale.call_count,
+            2,
+        )
+
+    def test_scales_face_detection_for_large_frames_and_maps_boxes_back(self):
+        processor = DetectionProcessor.__new__(DetectionProcessor)
+        processor.model = Mock(
+            predict=Mock(return_value=[Mock(names={}, boxes=[])])
+        )
+        processor._face_cascade = Mock(
+            detectMultiScale=Mock(return_value=np.array([[15, 8, 30, 30]]))
+        )
+        processor._profile_face_cascade = Mock(
+            detectMultiScale=Mock(return_value=[])
+        )
+        processor._inference_lock = threading.Lock()
+        processor._read_frame = Mock(
+            return_value=np.zeros((720, 1280, 3), dtype=np.uint8)
+        )
+
+        detections, _ = processor.process(
+            1,
+            '0',
+            [
+                {
+                    'zone_type': 'rectangle',
+                    'coordinates': [0, 0, 1, 1],
+                    'enabled': True,
+                    'selected_categories': ['face'],
+                }
+            ],
+        )
+
+        self.assertEqual(detections[0]['bbox'], [20.0, 11.0, 60.0, 51.0])
+        face_detection_frame = (
+            processor._face_cascade.detectMultiScale.call_args.args[0]
+        )
+        self.assertEqual(face_detection_frame.shape, (540, 960))
+        self.assertEqual(
+            processor._face_cascade.detectMultiScale.call_args.kwargs['minSize'],
+            (24, 24),
+        )
+
+    def test_accepts_face_without_eye_detection(self):
+        processor = DetectionProcessor.__new__(DetectionProcessor)
+        processor.model = Mock(
+            predict=Mock(return_value=[Mock(names={}, boxes=[])])
+        )
+        processor._face_cascade = Mock(
+            detectMultiScale=Mock(return_value=np.array([[20, 10, 40, 40]]))
+        )
+        processor._profile_face_cascade = Mock(
+            detectMultiScale=Mock(return_value=[])
+        )
+        processor._inference_lock = threading.Lock()
+        processor._read_frame = Mock(
+            return_value=np.zeros((100, 100, 3), dtype=np.uint8)
+        )
+
+        detections, _ = processor.process(
+            1,
+            '0',
+            [
+                {
+                    'zone_type': 'rectangle',
+                    'coordinates': [0.1, 0.1, 0.9, 0.9],
+                    'enabled': True,
+                    'telegram_enabled': True,
+                    'selected_categories': ['face'],
+                }
+            ],
+        )
+
+        self.assertEqual([item['object_name'] for item in detections], ['face'])
+
+    def test_detects_faces_profiled_in_either_direction(self):
+        processor = DetectionProcessor.__new__(DetectionProcessor)
+        processor.model = Mock(
+            predict=Mock(return_value=[Mock(names={}, boxes=[])])
+        )
+        processor._face_cascade = Mock(
+            detectMultiScale=Mock(return_value=[])
+        )
+        processor._profile_face_cascade = Mock(
+            detectMultiScale=Mock(
+                side_effect=[
+                    np.array([[10, 10, 20, 20]]),
+                    np.array([[50, 10, 20, 20]]),
+                ]
+            )
+        )
+        processor._inference_lock = threading.Lock()
+        processor._read_frame = Mock(
+            return_value=np.zeros((100, 100, 3), dtype=np.uint8)
+        )
+
+        detections, _ = processor.process(
+            1,
+            '0',
+            [
+                {
+                    'zone_type': 'rectangle',
+                    'coordinates': [0, 0, 1, 1],
+                    'enabled': True,
+                    'selected_categories': ['face'],
+                }
+            ],
+        )
+
+        self.assertEqual(
+            [item['bbox'] for item in detections],
+            [[10.0, 10.0, 30.0, 30.0], [30.0, 10.0, 50.0, 30.0]],
+        )
 
     def test_skips_face_detection_if_zone_does_not_select_faces(self):
         processor = DetectionProcessor.__new__(DetectionProcessor)
@@ -132,6 +323,7 @@ class DetectionProcessorTests(unittest.TestCase):
             predict=Mock(return_value=[Mock(names={}, boxes=[])])
         )
         processor._face_cascade = Mock()
+        processor._profile_face_cascade = Mock()
         processor._inference_lock = threading.Lock()
         processor._read_frame = Mock(
             return_value=np.zeros((100, 100, 3), dtype=np.uint8)
@@ -152,6 +344,89 @@ class DetectionProcessorTests(unittest.TestCase):
         )
 
         processor._face_cascade.detectMultiScale.assert_not_called()
+        processor._profile_face_cascade.detectMultiScale.assert_not_called()
+
+    def test_opens_rtsp_stream_over_tcp_with_timeouts(self):
+        processor = DetectionProcessor.__new__(DetectionProcessor)
+        processor._captures = {}
+        processor._capture_lock = threading.Lock()
+        capture = Mock()
+        capture.isOpened.return_value = True
+        stop_reading = threading.Event()
+        captured_frame = np.zeros((10, 10, 3), dtype=np.uint8)
+
+        def read_frame():
+            if stop_reading.wait(0.01):
+                return False, None
+            return True, captured_frame
+
+        capture.read.side_effect = read_frame
+        capture.release.side_effect = stop_reading.set
+
+        with patch.dict(os.environ, {}, clear=True):
+            with patch(
+                'detection.processor.cv2.VideoCapture',
+                return_value=capture,
+            ) as video_capture:
+                frame = processor._read_frame(1, 'rtsp://camera.local/live')
+            self.assertEqual(
+                os.environ.get('OPENCV_FFMPEG_CAPTURE_OPTIONS'),
+                'rtsp_transport;tcp',
+            )
+
+        self.assertIsNotNone(frame)
+        self.assertEqual(
+            video_capture.call_args.args,
+            (
+                'rtsp://camera.local/live',
+                cv2.CAP_FFMPEG,
+                [
+                    cv2.CAP_PROP_OPEN_TIMEOUT_MSEC,
+                    5000,
+                    cv2.CAP_PROP_READ_TIMEOUT_MSEC,
+                    5000,
+                ],
+            ),
+        )
+        processor.release(1)
+
+    def test_reads_latest_frame_from_continuous_capture(self):
+        processor = DetectionProcessor.__new__(DetectionProcessor)
+        processor._captures = {}
+        processor._capture_lock = threading.Lock()
+        first_frame = np.zeros((10, 10, 3), dtype=np.uint8)
+        latest_frame = np.ones((10, 10, 3), dtype=np.uint8)
+        latest_frame_read = threading.Event()
+        stop_reading = threading.Event()
+        read_count = 0
+        capture = Mock()
+        capture.isOpened.return_value = True
+
+        def read_frame():
+            nonlocal read_count
+            read_count += 1
+            if read_count == 1:
+                return True, first_frame
+            if read_count == 2:
+                latest_frame_read.set()
+                return True, latest_frame
+            stop_reading.wait()
+            return False, None
+
+        capture.read.side_effect = read_frame
+        capture.release.side_effect = stop_reading.set
+
+        with patch(
+            'detection.processor.cv2.VideoCapture',
+            return_value=capture,
+        ):
+            initial_frame = processor._read_frame(1, 'rtsp://camera.local/live')
+            self.assertTrue(latest_frame_read.wait(timeout=1))
+            frame = processor._read_frame(1, 'rtsp://camera.local/live')
+
+        self.assertIsNotNone(initial_frame)
+        np.testing.assert_array_equal(frame, latest_frame)
+        processor.release(1)
 
 
 if __name__ == '__main__':

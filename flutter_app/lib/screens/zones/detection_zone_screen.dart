@@ -981,27 +981,39 @@ class _ZoneSettingsDialog extends StatefulWidget {
 
 class _ZoneSettingsDialogState extends State<_ZoneSettingsDialog> {
   late final TextEditingController _nameController;
+  late final TextEditingController _customClassController;
   late bool _allClasses;
   late bool _telegramEnabled;
   late final Set<String> _selectedCategories;
+  late final Set<String> _customCategories;
   String? _error;
 
   @override
   void initState() {
     super.initState();
     _nameController = TextEditingController(text: widget.zone?.name ?? '');
+    _customClassController = TextEditingController();
     _allClasses =
         widget.zone == null || widget.zone!.selectedCategories.isEmpty;
     _telegramEnabled = widget.zone?.telegramEnabled ?? false;
     _selectedCategories = widget.zone == null
         ? <String>{}
         : widget.zone!.selectedCategories.toSet();
+    _customCategories = _selectedCategories
+        .where((category) => !_cocoClasses.contains(category))
+        .toSet();
   }
 
   @override
   void dispose() {
     _nameController.dispose();
+    _customClassController.dispose();
     super.dispose();
+  }
+
+  String _normalizeCategory(String value) {
+    final normalized = value.trim();
+    return normalized.replaceAll(RegExp(r'\s+'), ' ');
   }
 
   void _toggleClass(String category) {
@@ -1021,6 +1033,43 @@ class _ZoneSettingsDialogState extends State<_ZoneSettingsDialog> {
           _selectedCategories.clear();
         }
       }
+    });
+  }
+
+  void _addCustomClass() {
+    final rawValue = _normalizeCategory(_customClassController.text);
+    if (rawValue.isEmpty) {
+      setState(() => _error = 'Enter a custom object name first.');
+      return;
+    }
+
+    final normalized = rawValue.toLowerCase();
+    final categoryExists = _cocoClasses.any(
+      (value) => value.toLowerCase() == normalized,
+    );
+
+    if (categoryExists) {
+      setState(() => _error = 'This object is already in the default list.');
+      return;
+    }
+
+    setState(() {
+      _error = null;
+      _customClassController.clear();
+      if (_allClasses) {
+        _allClasses = false;
+        _selectedCategories.clear();
+      }
+      _selectedCategories.add(rawValue);
+      _customCategories.add(rawValue);
+    });
+  }
+
+  void _removeCustomClass(String category) {
+    setState(() {
+      _selectedCategories.remove(category);
+      _customCategories.remove(category);
+      _error = null;
     });
   }
 
@@ -1106,18 +1155,54 @@ class _ZoneSettingsDialogState extends State<_ZoneSettingsDialog> {
                 child: Opacity(
                   opacity: _allClasses ? 0.45 : 1,
                   child: SingleChildScrollView(
-                    child: Wrap(
-                      spacing: 8,
-                      runSpacing: 4,
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        for (final category in _cocoClasses)
-                          FilterChip(
-                            label: Text(category),
-                            selected:
-                                _allClasses ||
-                                _selectedCategories.contains(category),
-                            onSelected: (_) => _toggleClass(category),
-                          ),
+                        Row(
+                          children: [
+                            Expanded(
+                              child: TextField(
+                                controller: _customClassController,
+                                decoration: const InputDecoration(
+                                  labelText: 'Add custom object',
+                                  hintText: 'e.g. gate, forklift, intruder',
+                                  border: OutlineInputBorder(),
+                                ),
+                                onSubmitted: (_) => _addCustomClass(),
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            FilledButton.icon(
+                              onPressed: _addCustomClass,
+                              icon: const Icon(Icons.add),
+                              label: const Text('Add'),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 12),
+                        Wrap(
+                          spacing: 8,
+                          runSpacing: 4,
+                          children: [
+                            for (final category in _cocoClasses)
+                              FilterChip(
+                                label: Text(category),
+                                selected:
+                                    _allClasses ||
+                                    _selectedCategories.contains(category),
+                                onSelected: (_) => _toggleClass(category),
+                              ),
+                            if (_customCategories.isNotEmpty) ...[
+                              for (final category in (_customCategories.toList()..sort()))
+                                InputChip(
+                                  label: Text(category),
+                                  selected: _selectedCategories.contains(category),
+                                  onSelected: (_) => _toggleClass(category),
+                                  onDeleted: () => _removeCustomClass(category),
+                                ),
+                            ],
+                          ],
+                        ),
                       ],
                     ),
                   ),
