@@ -17,20 +17,23 @@ mkdir -p "$PACKAGE_DIR"
 ditto \
     "$BUILD_DIR/macos/Build/Products/Release/live_monitoring.app" \
     "$PACKAGE_DIR/live_monitoring.app"
-rsync -a \
-    --exclude='.env' \
-    --exclude='.venv/' \
-    --exclude='data/' \
-    --exclude='snapshots/' \
-    --exclude='tests/' \
-    --exclude='/#/' \
-    --exclude='/first/' \
-    --exclude='/only/' \
-    --exclude='/time/' \
-    --exclude='__pycache__/' \
-    --exclude='*.pyc' \
-    "$ROOT_DIR/python_backend/" \
-    "$PACKAGE_DIR/python_backend/"
+BACKEND_PACKAGE_DIR="$PACKAGE_DIR/python_backend"
+mkdir -p "$BACKEND_PACKAGE_DIR"
+for directory in api camera config database detection events notifications tracking zones; do
+    rsync -a --exclude='__pycache__/' \
+        "$ROOT_DIR/python_backend/$directory/" \
+        "$BACKEND_PACKAGE_DIR/$directory/"
+done
+for file in \
+    __init__.py \
+    app_settings.py \
+    main.py \
+    requirements.txt \
+    yolo11n.pt \
+    .env.example
+do
+    cp "$ROOT_DIR/python_backend/$file" "$BACKEND_PACKAGE_DIR/$file"
+done
 
 osacompile \
     -o "$LAUNCHER_APP" \
