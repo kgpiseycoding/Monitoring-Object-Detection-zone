@@ -12,6 +12,16 @@ if [[ ! -d "$PACKAGE_DIR/live_monitoring.app" || ! -d "$PACKAGE_DIR/python_backe
         fi
     done
 fi
+if [[ ! -d "$PACKAGE_DIR/live_monitoring.app" || ! -d "$PACKAGE_DIR/python_backend" ]]; then
+    for volume in /Volumes/*; do
+        for candidate in "$volume/Live Monitoring" "$volume"; do
+            if [[ -d "$candidate/live_monitoring.app" && -d "$candidate/python_backend" ]]; then
+                PACKAGE_DIR="$candidate"
+                break 2
+            fi
+        done
+    done
+fi
 BACKEND_DIR="$PACKAGE_DIR/python_backend"
 APP_PATH="$PACKAGE_DIR/live_monitoring.app"
 APP_DATA_DIR="$HOME/Library/Application Support/Live Monitoring"
