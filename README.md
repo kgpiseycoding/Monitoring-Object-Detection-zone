@@ -40,7 +40,11 @@ flutter run -d macos
 
 For desktop, the same app can run on Linux or Windows using the platform targets selected during scaffold.
 
-To create a macOS install image that includes the dashboard and local API, run `scripts/package_macos.sh` on a Mac. Drag the `Live Monitoring` folder from the DMG into Applications and open **Start Live Monitoring**. The first launch requires Python 3.9+ and an internet connection to install the backend dependencies; keep the Terminal window open while monitoring. The launcher creates an empty private settings file at `~/Library/Application Support/Live Monitoring/.env` and stores the database and snapshots in that folder. Telegram credentials must be entered there on the Mac that runs the app; do not include `.env` in the DMG or commit it.
+The macOS DMG includes the dashboard and local API. Run `scripts/package_macos.sh` on a Mac to build it. On the target Mac, copy the complete `Live Monitoring` folder from the DMG into Applications and open **Start Live Monitoring** from that copied folder, not directly from the DMG. On first launch, Python 3.9+ and an internet connection are required to install backend dependencies. Keep the Terminal window open while monitoring. The launcher creates an empty private settings file at `~/Library/Application Support/Live Monitoring/.env` and stores the database and snapshots there. Telegram credentials must be entered on the Mac that runs the app; never include `.env` in the DMG or commit it. An unsigned build may require Control-clicking the launcher and choosing **Open**.
+
+The Windows installer includes the dashboard and local API. Build it on Windows with `scripts/package_windows.ps1` after installing Flutter, Visual Studio's C++ desktop build tools, and Inno Setup 6. The installer creates a Start menu shortcut that starts the API and then opens the dashboard. The first launch requires Python 3.9+ and an internet connection to install backend dependencies; keep the console window open while monitoring. Database, snapshots, and the private `.env` file are stored under `%LOCALAPPDATA%\Live Monitoring`.
+
+The **Build installers** GitHub Actions workflow builds macOS and Windows installers on their respective platforms. Run it manually from the Actions tab or push a `v*` tag, then download the artifacts from the workflow run. The installers do not contain Telegram credentials.
 
 ## Notes
 

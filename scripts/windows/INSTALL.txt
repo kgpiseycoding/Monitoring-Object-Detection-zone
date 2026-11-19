@@ -1,0 +1,16 @@
+Live Monitoring for Windows
+
+1. Run LiveMonitoring-Windows-Setup.exe and complete the installation.
+2. Open Live Monitoring from the Start menu or desktop shortcut.
+3. Keep the console window open while using the dashboard.
+
+The first launch requires Python 3.9 or later and an internet connection.
+It installs the backend dependencies, starts the local API, and then opens
+the dashboard. The database, snapshots, and private settings are stored under
+%LOCALAPPDATA%\Live Monitoring.
+
+Telegram is optional. Configure the bot token and chat ID in:
+%LOCALAPPDATA%\Live Monitoring\.env
+
+The installer does not contain Telegram credentials. Never send or commit
+your .env file.
