@@ -3,6 +3,20 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 PACKAGE_DIR="$(cd "$SCRIPT_DIR/../../.." && pwd)"
+API_PID=""
+
+cleanup() {
+    local exit_status=$?
+    if [[ -n "$API_PID" ]]; then
+        kill "$API_PID" 2>/dev/null || true
+        wait "$API_PID" 2>/dev/null || true
+    fi
+    if [[ "$exit_status" -ne 0 ]]; then
+        /usr/bin/osascript -e 'display dialog "Live Monitoring could not start. Open ~/Library/Logs/Live Monitoring/launcher.log for details." buttons {"OK"} with title "Live Monitoring"' >/dev/null 2>&1 || true
+    fi
+}
+trap cleanup EXIT
+
 if [[ ! -d "$PACKAGE_DIR/live_monitoring.app" || ! -d "$PACKAGE_DIR/python_backend" ]]; then
     # macOS can translocate a quarantined app bundle away from its sibling files.
     for candidate in "$HOME/Applications/Live Monitoring" "/Applications/Live Monitoring"; do
@@ -35,7 +49,6 @@ fi
 if ! command -v python3 >/dev/null 2>&1; then
     echo "Python 3.9 or later is required. Install Python, then open this app again."
     echo "https://www.python.org/downloads/macos/"
-    read -r -p "Press Return to close this window. "
     exit 1
 fi
 
@@ -69,7 +82,6 @@ else
     "$VENV_DIR/bin/python" -m uvicorn main:app \
         --host 127.0.0.1 --port 8000 &
     API_PID=$!
-    trap 'kill "$API_PID" 2>/dev/null || true; wait "$API_PID" 2>/dev/null || true' EXIT
 
     ready=0
     for _ in $(seq 1 300); do
@@ -88,7 +100,7 @@ else
     fi
 fi
 
-echo "API ready. Keep this Terminal window open while using the app."
+echo "API ready."
 open "$APP_PATH"
 
 APP_EXECUTABLE="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$APP_PATH/Contents/Info.plist")"
