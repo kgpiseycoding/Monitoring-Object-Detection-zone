@@ -1,5 +1,7 @@
 import os
+import tempfile
 import unittest
+from pathlib import Path
 from unittest.mock import Mock, patch
 
 from notifications.telegram import (
@@ -62,6 +64,28 @@ class TelegramNotifierTests(unittest.TestCase):
         post.return_value = Mock(is_success=False, status_code=400)
         notifier = TelegramNotifier()
         self.assertFalse(notifier.send_photo(b'jpeg-bytes', 'Object detected'))
+
+    @patch.dict(os.environ, {}, clear=True)
+    def test_saves_credentials_privately_and_applies_them_without_restart(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            with patch('notifications.telegram.DATA_DIR', Path(temp_dir)):
+                from notifications.telegram import update_telegram_settings
+
+                update_telegram_settings(
+                    token='test-token',
+                    chat_id='-12345',
+                )
+                env_path = Path(temp_dir) / '.env'
+                self.assertEqual(
+                    env_path.stat().st_mode & 0o777,
+                    0o600,
+                )
+                notifier = TelegramNotifier()
+                self.assertTrue(notifier.enabled)
+
+                update_telegram_settings(clear=True)
+                self.assertFalse(notifier.enabled)
+                self.assertNotIn('TELEGRAM_BOT_TOKEN', os.environ)
 
 
 if __name__ == '__main__':

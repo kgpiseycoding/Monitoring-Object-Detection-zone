@@ -50,7 +50,7 @@ zone_manager = ZoneManager()
 telegram_notifier = TelegramNotifier()
 connected_clients = {'monitoring': set(), 'events': set()}
 last_event_at = {}
-last_telegram_at = {}
+last_telegram_capture_at = {}
 telegram_photo_queue = TelegramPhotoQueue()
 telegram_workers = []
 logger = logging.getLogger(__name__)
@@ -89,6 +89,14 @@ async def telegram_sender_worker():
         finally:
             telegram_photo_queue.task_done()
         await asyncio.sleep(TELEGRAM_SEND_INTERVAL_SECONDS)
+
+
+async def notify_detection_captured():
+    for ws in tuple(connected_clients['monitoring']):
+        try:
+            await ws.send_json({'type': 'detection_captured'})
+        except Exception:
+            connected_clients['monitoring'].discard(ws)
 
 
 async def background_detection_loop():
@@ -167,6 +175,7 @@ async def background_detection_loop():
                         )
                         now = time.monotonic()
                         timestamp = datetime.utcnow().isoformat()
+                        event_captured = False
                         if create_event:
                             if (
                                 now - last_event_at.get(event_key, 0)
@@ -191,11 +200,13 @@ async def background_detection_loop():
                                 )
                                 payload['id'] = saved_event['id']
                                 payload['snapshot_path'] = saved_event['snapshot_path']
+                                event_captured = True
                                 for ws in tuple(connected_clients['events']):
                                     try:
                                         await ws.send_json(payload)
                                     except Exception:
                                         connected_clients['events'].discard(ws)
+                                await notify_detection_captured()
 
                         if send_telegram:
                             caption = (
@@ -209,10 +220,10 @@ async def background_detection_loop():
                                 + f"Time: {timestamp}"
                             )
                             photo = item.get('_snapshot_jpeg')
-                            last_sent_at = last_telegram_at.get(event_key)
+                            last_capture_at = last_telegram_capture_at.get(event_key)
                             if (
-                                last_sent_at is not None
-                                and now - last_sent_at
+                                last_capture_at is not None
+                                and now - last_capture_at
                                 < EVENT_COOLDOWN_SECONDS
                             ):
                                 continue
@@ -221,7 +232,9 @@ async def background_detection_loop():
                                     telegram_photo_queue.put_photo_nowait(
                                         photo, caption
                                     )
-                                    last_telegram_at[event_key] = now
+                                last_telegram_capture_at[event_key] = now
+                                if not event_captured:
+                                    await notify_detection_captured()
                             else:
                                 logger.warning(
                                     'No detection photo was available for '

@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'package:http/http.dart' as http;
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../models/app_settings.dart';
 import '../models/camera.dart';
@@ -9,8 +10,43 @@ import '../models/statistics.dart';
 import '../models/zone.dart';
 
 class ApiService {
-  static const String baseUrl = 'http://127.0.0.1:8000';
+  static String _baseUrl = const String.fromEnvironment(
+    'API_BASE_URL',
+    defaultValue: 'http://127.0.0.1:8000',
+  );
+  static String get baseUrl => _baseUrl;
   static const Duration _timeout = Duration(seconds: 8);
+
+  static Future<void> initialize() async {
+    final preferences = await SharedPreferences.getInstance();
+    final savedBaseUrl = preferences.getString('api_base_url');
+    if (savedBaseUrl != null) _baseUrl = savedBaseUrl;
+  }
+
+  static Future<void> updateBaseUrl(String value) async {
+    final candidate = value.trim().replaceFirst(RegExp(r'/+$'), '');
+    final uri = Uri.tryParse(candidate);
+    if (uri == null ||
+        !{'http', 'https'}.contains(uri.scheme) ||
+        uri.host.isEmpty ||
+        uri.userInfo.isNotEmpty ||
+        uri.query.isNotEmpty ||
+        uri.fragment.isNotEmpty) {
+      throw const FormatException('Enter a valid HTTP or HTTPS backend URL.');
+    }
+
+    final response = await http
+        .get(Uri.parse('$candidate/health'))
+        .timeout(_timeout);
+    if (response.statusCode != 200) {
+      throw _requestError('Backend health check failed', response);
+    }
+
+    final preferences = await SharedPreferences.getInstance();
+    final saved = await preferences.setString('api_base_url', candidate);
+    if (!saved) throw Exception('Could not save the backend URL.');
+    _baseUrl = candidate;
+  }
 
   static Exception _requestError(String action, http.Response response) {
     try {

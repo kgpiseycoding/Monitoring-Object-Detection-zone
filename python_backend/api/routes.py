@@ -8,6 +8,10 @@ from app_settings import app_settings
 from camera.manager import CameraManager
 from config.settings import SNAPSHOT_DIR
 from events.store import EventStore
+from notifications.telegram import (
+    get_telegram_settings,
+    update_telegram_settings,
+)
 from zones.manager import ZoneManager
 
 router = APIRouter(prefix='/api')
@@ -42,6 +46,9 @@ class SettingsUpdate(BaseModel):
         ge=0.05,
         le=0.95,
     )
+    telegram_bot_token: Optional[str] = None
+    telegram_chat_id: Optional[str] = None
+    telegram_clear: bool = False
 
 
 @router.get('/cameras')
@@ -51,15 +58,35 @@ def list_cameras():
 
 @router.get('/settings')
 def get_settings():
-    return app_settings.get()
+    return {**app_settings.get(), **get_telegram_settings()}
 
 
 @router.put('/settings')
 def update_settings(payload: SettingsUpdate):
     try:
-        return app_settings.update(payload.model_dump(exclude_none=True))
+        changes = payload.model_dump(exclude_none=True)
+        token = changes.pop('telegram_bot_token', None)
+        chat_id = changes.pop('telegram_chat_id', None)
+        clear_telegram = changes.pop('telegram_clear', False)
+        if clear_telegram and (token is not None or chat_id is not None):
+            raise ValueError(
+                'Do not provide Telegram values when removing credentials'
+            )
+        settings = app_settings.update(changes) if changes else app_settings.get()
+        if clear_telegram or token is not None or chat_id is not None:
+            update_telegram_settings(
+                token=token,
+                chat_id=chat_id,
+                clear=clear_telegram,
+            )
+        return {**settings, **get_telegram_settings()}
     except ValueError as error:
         raise HTTPException(status_code=422, detail=str(error)) from error
+    except OSError as error:
+        raise HTTPException(
+            status_code=500,
+            detail='Could not save Telegram credentials',
+        ) from error
 
 
 @router.post('/cameras')

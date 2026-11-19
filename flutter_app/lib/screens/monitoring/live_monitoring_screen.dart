@@ -102,11 +102,10 @@ class _LiveMonitoringScreenState extends State<LiveMonitoringScreen> {
       _channel = channel;
       _subscription = channel.stream.listen(
         (message) {
-          if (_paused || message is! String) return;
-          if (!mounted) return;
+          if (message is! String || !mounted) return;
           try {
             final payload = jsonDecode(message) as Map<String, dynamic>;
-            if (payload['type'] == 'telegram_photo_sent') {
+            if (payload['type'] == 'detection_captured') {
               if (context
                   .read<DashboardProvider>()
                   .appSettings
@@ -115,7 +114,11 @@ class _LiveMonitoringScreenState extends State<LiveMonitoringScreen> {
               }
               return;
             }
-            if (payload['type'] != 'frame' || payload['frame'] == null) return;
+            if (_paused ||
+                payload['type'] != 'frame' ||
+                payload['frame'] == null) {
+              return;
+            }
             final cameraId = payload['camera_id'] as int;
             final detections = List<dynamic>.from(
               payload['detections'] as List? ?? const [],

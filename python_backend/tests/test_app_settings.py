@@ -51,6 +51,35 @@ class AppSettingsTests(unittest.TestCase):
         self.assertEqual(response['confidence_threshold'], 0.6)
         self.assertEqual(get_settings(), response)
 
+    @patch(
+        'api.routes.get_telegram_settings',
+        return_value={
+            'telegram_configured': True,
+            'telegram_chat_id': '-12345',
+        },
+    )
+    @patch('api.routes.update_telegram_settings')
+    def test_settings_api_stores_telegram_credentials_without_returning_token(
+        self,
+        update_telegram,
+        _get_telegram,
+    ):
+        response = update_settings(
+            SettingsUpdate(
+                telegram_bot_token='private-token',
+                telegram_chat_id='-12345',
+            ),
+        )
+
+        update_telegram.assert_called_once_with(
+            token='private-token',
+            chat_id='-12345',
+            clear=False,
+        )
+        self.assertNotIn('telegram_bot_token', response)
+        self.assertEqual(response['telegram_chat_id'], '-12345')
+        self.assertTrue(response['telegram_configured'])
+
 
 if __name__ == '__main__':
     unittest.main()
