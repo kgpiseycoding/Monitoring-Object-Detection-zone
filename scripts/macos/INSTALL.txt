@@ -2,7 +2,8 @@ Live Monitoring for macOS
 
 1. Drag the "Live Monitoring" folder into Applications.
 2. Open "Start Live Monitoring.app" inside that folder.
-3. Keep the Terminal window open while using the dashboard.
+3. The launcher starts the API automatically. Keep the Terminal window open
+   while using the dashboard; quitting the dashboard stops the API.
 
 If macOS blocks the unsigned launcher, Control-click it and choose Open. If
 the warning only offers Done, open System Settings > Privacy & Security,

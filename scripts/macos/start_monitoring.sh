@@ -89,4 +89,23 @@ else
 fi
 
 echo "API ready. Keep this Terminal window open while using the app."
-open -W "$APP_PATH"
+open "$APP_PATH"
+
+APP_EXECUTABLE="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$APP_PATH/Contents/Info.plist")"
+app_started=0
+for _ in $(seq 1 60); do
+    if pgrep -x "$APP_EXECUTABLE" >/dev/null 2>&1; then
+        app_started=1
+        break
+    fi
+    sleep 1
+done
+if [[ "$app_started" -ne 1 ]]; then
+    echo "The dashboard did not start. Open Start Live Monitoring again and check for a macOS app warning."
+    exit 1
+fi
+
+echo "Dashboard is running. The API will stop when you quit the dashboard."
+while pgrep -x "$APP_EXECUTABLE" >/dev/null 2>&1; do
+    sleep 2
+done
