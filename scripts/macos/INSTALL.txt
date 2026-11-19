@@ -4,8 +4,10 @@ Live Monitoring for macOS
 2. Open "Start Live Monitoring.app" inside that folder.
 3. Keep the Terminal window open while using the dashboard.
 
-If macOS blocks the unsigned launcher, Control-click it, choose Open, then
-choose Open again.
+If macOS blocks the unsigned launcher, Control-click it and choose Open. If
+the warning only offers Done, open System Settings > Privacy & Security,
+scroll to Security, choose Open Anyway for Start Live Monitoring, then
+confirm Open.
 
 The first launch needs Python 3.9 or later and an internet connection. It
 installs the backend dependencies in your user Library and starts the local

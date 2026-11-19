@@ -3,13 +3,22 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 PACKAGE_DIR="$(cd "$SCRIPT_DIR/../../.." && pwd)"
+if [[ ! -d "$PACKAGE_DIR/live_monitoring.app" || ! -d "$PACKAGE_DIR/python_backend" ]]; then
+    # macOS can translocate a quarantined app bundle away from its sibling files.
+    for candidate in "$HOME/Applications/Live Monitoring" "/Applications/Live Monitoring"; do
+        if [[ -d "$candidate/live_monitoring.app" && -d "$candidate/python_backend" ]]; then
+            PACKAGE_DIR="$candidate"
+            break
+        fi
+    done
+fi
 BACKEND_DIR="$PACKAGE_DIR/python_backend"
 APP_PATH="$PACKAGE_DIR/live_monitoring.app"
 APP_DATA_DIR="$HOME/Library/Application Support/Live Monitoring"
 VENV_DIR="$APP_DATA_DIR/venv"
 
 if [[ ! -d "$APP_PATH" || ! -d "$BACKEND_DIR" ]]; then
-    echo "The installed app package is incomplete."
+    echo "The installed app package is incomplete. Copy the entire Live Monitoring folder into Applications, then reopen Start Live Monitoring."
     exit 1
 fi
 
