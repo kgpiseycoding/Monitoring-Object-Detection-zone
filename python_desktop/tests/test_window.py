@@ -5,8 +5,10 @@ from unittest.mock import patch
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 
 from PySide6.QtCore import QObject, Signal
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QLabel, QPushButton
 
+from python_desktop.pages import CamerasPage, StatisticsPage, ZonesPage
+from python_desktop.widgets import APP_STYLESHEET
 from python_desktop.window import MainWindow
 
 
@@ -77,20 +79,102 @@ class DesktopWindowTests(unittest.TestCase):
     def setUpClass(cls):
         cls.application = QApplication.instance() or QApplication([])
 
-    def test_window_builds_all_nine_navigation_pages(self):
+    def test_window_shows_only_implemented_navigation_pages(self):
         with patch(
             'python_desktop.window.ApiClient',
             return_value=_FakeApi(),
         ):
             with patch('python_desktop.window.JsonWebSocketThread', _FakeStream):
                 window = MainWindow('http://127.0.0.1:8000')
-                self.assertEqual(window.pages.count(), 9)
-                self.assertEqual(window.navigation.count(), 9)
+                self.assertEqual(window.pages.count(), 7)
+                self.assertEqual(
+                    [window.navigation.item(index).text() for index in range(
+                        window.navigation.count()
+                    )],
+                    [
+                        'Dashboard',
+                        'Live Monitoring',
+                        'Camera Management',
+                        'Detection Zones',
+                        'Detection Events',
+                        'Object Statistics',
+                        'Settings',
+                    ],
+                )
                 self.assertEqual(window.camera_page.table.rowCount(), 1)
                 self.assertEqual(window.events_page.table.rowCount(), 1)
                 window.refresh_data(silent=True)
                 window.close()
                 self.application.processEvents()
+
+    def test_statistics_labels_missing_camera_names_as_unknown(self):
+        page = StatisticsPage(lambda: None)
+        page.set_data(
+            {},
+            [{
+                'object_name': 'person',
+                'camera_name': None,
+                'event_type': 'ENTER',
+            }],
+        )
+
+        camera_row = page.cameras_breakdown.rows.itemAt(0).widget()
+        self.assertEqual(camera_row.findChild(QLabel).text(), 'Unknown camera')
+        self.assertEqual(page.entries.text(), 'Entries: 1')
+        page.close()
+
+    def test_camera_table_masks_password_and_keeps_action_labels_visible(self):
+        page = CamerasPage(_FakeApi(), lambda: None)
+        page.set_cameras([{
+            'id': 4,
+            'name': 'Entrance',
+            'camera_type': 'rtsp',
+            'source_url': 'rtsp://viewer:secret@example.com:554/live',
+            'status': 'disconnected',
+        }])
+
+        source = page.table.item(0, 2)
+        self.assertEqual(
+            source.text(),
+            'rtsp://viewer:****@example.com:554/live',
+        )
+        self.assertNotIn('secret', source.toolTip())
+        actions = page.table.cellWidget(0, 4)
+        self.assertEqual(
+            [button.text() for button in actions.findChildren(QPushButton)],
+            ['Connect', 'Edit', 'Delete'],
+        )
+        self.assertGreaterEqual(actions.minimumWidth(), 230)
+        page.close()
+
+    def test_zone_list_rows_are_tall_enough_for_action_buttons(self):
+        page = ZonesPage(_FakeApi(), lambda: None)
+        page.setStyleSheet(APP_STYLESHEET)
+        page.set_data(
+            [{
+                'id': 1,
+                'name': 'Entrance camera',
+                'status': 'disconnected',
+            }],
+            [{
+                'id': 2,
+                'camera_id': 1,
+                'name': 'Entrance',
+                'enabled': True,
+                'telegram_enabled': True,
+            }],
+        )
+        page.resize(900, 600)
+        page.show()
+        self.application.processEvents()
+
+        item = page.zone_list.item(0)
+        controls = page.zone_list.itemWidget(item)
+        buttons = controls.findChildren(QPushButton)
+        self.assertGreaterEqual(item.sizeHint().height(), 48)
+        self.assertEqual([button.text() for button in buttons], ['Edit', 'Delete'])
+        self.assertTrue(all(button.height() >= 30 for button in buttons))
+        page.close()
 
 
 if __name__ == '__main__':

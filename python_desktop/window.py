@@ -21,7 +21,6 @@ from .pages import (
     DashboardPage,
     EventsPage,
     LivePage,
-    PlaceholderPage,
     SettingsPage,
     StatisticsPage,
     ZonesPage,
@@ -37,9 +36,7 @@ NAV_ITEMS = [
     'Detection Zones',
     'Detection Events',
     'Object Statistics',
-    'Reports',
     'Settings',
-    'User Management',
 ]
 
 
@@ -71,7 +68,7 @@ class MainWindow(QMainWindow):
         layout.setContentsMargins(0, 0, 0, 0)
         sidebar = QFrame()
         sidebar.setObjectName('sidebar')
-        sidebar.setFixedWidth(190)
+        sidebar.setFixedWidth(230)
         sidebar_layout = QVBoxLayout(sidebar)
         brand = QLabel('LIVE\nMONITORING')
         brand.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -101,9 +98,7 @@ class MainWindow(QMainWindow):
         self.zone_page = ZonesPage(self.api, self.refresh_data)
         self.events_page = EventsPage(self.api, self.open_event, self.refresh_data)
         self.statistics_page = StatisticsPage(self.refresh_data)
-        self.reports_page = PlaceholderPage('Reports and analytics dashboard')
         self.settings_page = SettingsPage(self.api, self._save_base_url)
-        self.users_page = PlaceholderPage('User and role management')
         self.pages_list = [
             self.dashboard_page,
             self.live_page,
@@ -111,9 +106,7 @@ class MainWindow(QMainWindow):
             self.zone_page,
             self.events_page,
             self.statistics_page,
-            self.reports_page,
             self.settings_page,
-            self.users_page,
         ]
         for page in self.pages_list:
             self.pages.addWidget(page)

@@ -1,4 +1,6 @@
-from PySide6.QtCore import Qt, Signal
+from urllib.parse import urlsplit, urlunsplit
+
+from PySide6.QtCore import QSize, Qt, Signal
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -15,6 +17,7 @@ from PySide6.QtWidgets import (
     QListWidget,
     QListWidgetItem,
     QMessageBox,
+    QProgressBar,
     QPushButton,
     QScrollArea,
     QTableWidget,
@@ -58,6 +61,30 @@ def make_button(label, callback, tooltip=None):
         button.setToolTip(tooltip)
     button.clicked.connect(callback)
     return button
+
+
+def display_source_url(source):
+    source = str(source or '')
+    try:
+        parts = urlsplit(source)
+        if not parts.scheme or not parts.hostname or parts.password is None:
+            return source
+        hostname = parts.hostname
+        if ':' in hostname and not hostname.startswith('['):
+            hostname = f'[{hostname}]'
+        if parts.port:
+            hostname = f'{hostname}:{parts.port}'
+        username = parts.username
+        credentials = f'{username}:****@' if username else '****@'
+        return urlunsplit((
+            parts.scheme,
+            f'{credentials}{hostname}',
+            parts.path,
+            parts.query,
+            parts.fragment,
+        ))
+    except ValueError:
+        return source
 
 
 class DashboardPage(QWidget):
@@ -179,7 +206,16 @@ class CamerasPage(QWidget):
         layout.addLayout(header)
         self.table = QTableWidget(0, 5)
         self.table.setHorizontalHeaderLabels(['Name', 'Type', 'Source', 'Status', 'Actions'])
-        self.table.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
+        header = self.table.horizontalHeader()
+        header.setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
+        header.setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
+        header.setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
+        header.setSectionResizeMode(3, QHeaderView.ResizeMode.ResizeToContents)
+        header.setSectionResizeMode(4, QHeaderView.ResizeMode.ResizeToContents)
+        header.setStretchLastSection(False)
+        self.table.verticalHeader().setVisible(False)
+        self.table.verticalHeader().setDefaultSectionSize(40)
+        self.table.setWordWrap(False)
         self.table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
         layout.addWidget(self.table, 1)
 
@@ -188,22 +224,34 @@ class CamerasPage(QWidget):
         self.table.setRowCount(len(cameras))
         for row, camera in enumerate(cameras):
             for column, key in enumerate(('name', 'camera_type', 'source_url', 'status')):
-                self.table.setItem(row, column, QTableWidgetItem(str(camera.get(key, ''))))
+                value = (
+                    display_source_url(camera.get(key))
+                    if key == 'source_url'
+                    else str(camera.get(key) or '')
+                )
+                item = QTableWidgetItem(value)
+                if key == 'source_url':
+                    item.setToolTip(value)
+                self.table.setItem(row, column, item)
             actions = QWidget()
             buttons = QHBoxLayout(actions)
             buttons.setContentsMargins(2, 0, 2, 0)
+            actions.setMinimumWidth(230)
             connected = camera.get('status') == 'connected'
             buttons.addWidget(make_button(
                 'Disconnect' if connected else 'Connect',
                 lambda checked=False, item=camera: self.toggle(item),
+                f"{'Disconnect' if connected else 'Connect'} this camera",
             ))
             buttons.addWidget(make_button(
                 'Edit',
                 lambda checked=False, item=camera: self.edit_camera(item),
+                'Edit camera settings',
             ))
             buttons.addWidget(make_button(
                 'Delete',
                 lambda checked=False, item=camera: self.delete_camera(item),
+                'Delete this camera and its zones',
             ))
             self.table.setCellWidget(row, 4, actions)
 
@@ -267,7 +315,18 @@ class EventsPage(QWidget):
         self.table.setHorizontalHeaderLabels(
             ['ID', 'Object', 'Event', 'Camera', 'Zone', 'Time', 'Confidence'],
         )
-        self.table.horizontalHeader().setSectionResizeMode(5, QHeaderView.ResizeMode.Stretch)
+        header = self.table.horizontalHeader()
+        for column in range(5):
+            header.setSectionResizeMode(
+                column,
+                QHeaderView.ResizeMode.ResizeToContents,
+            )
+        header.setSectionResizeMode(5, QHeaderView.ResizeMode.Stretch)
+        header.setSectionResizeMode(6, QHeaderView.ResizeMode.ResizeToContents)
+        header.setStretchLastSection(False)
+        self.table.verticalHeader().setVisible(False)
+        self.table.verticalHeader().setDefaultSectionSize(36)
+        self.table.setWordWrap(False)
         self.table.cellDoubleClicked.connect(self._open_row)
         layout.addWidget(self.table, 1)
         self.events = []
@@ -293,39 +352,136 @@ class EventsPage(QWidget):
             self.open_event(self.events[row])
 
 
+class _StatisticsBreakdown(QFrame):
+    def __init__(self, title, parent=None):
+        super().__init__(parent)
+        self.setObjectName('statisticsCard')
+        self.setStyleSheet(
+            'QFrame#statisticsCard {background:#111b2e;'
+            'border:1px solid #263449;border-radius:8px;}'
+        )
+        layout = QVBoxLayout(self)
+        heading = QLabel(title)
+        heading.setStyleSheet('font-size:15px;font-weight:600;')
+        layout.addWidget(heading)
+        self.scroll = QScrollArea()
+        self.scroll.setWidgetResizable(True)
+        self.scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self.rows_widget = QWidget()
+        self.rows = QVBoxLayout(self.rows_widget)
+        self.rows.setContentsMargins(2, 4, 2, 4)
+        self.rows.setSpacing(12)
+        self.scroll.setWidget(self.rows_widget)
+        layout.addWidget(self.scroll, 1)
+
+    def set_counts(self, counts):
+        while self.rows.count():
+            item = self.rows.takeAt(0)
+            if item.widget():
+                item.widget().deleteLater()
+        if not counts:
+            self.rows.addWidget(QLabel('No events recorded.'))
+            self.rows.addStretch(1)
+            return
+
+        maximum = max(counts.values())
+        for name, count in sorted(counts.items(), key=lambda item: -item[1]):
+            row = QWidget()
+            row_layout = QVBoxLayout(row)
+            row_layout.setContentsMargins(0, 0, 0, 0)
+            details = QHBoxLayout()
+            label = QLabel(name)
+            label.setToolTip(name)
+            value = QLabel(str(count))
+            value.setStyleSheet('color:#94a3b8;')
+            details.addWidget(label, 1)
+            details.addWidget(value)
+            row_layout.addLayout(details)
+            bar = QProgressBar()
+            bar.setRange(0, maximum)
+            bar.setValue(count)
+            bar.setTextVisible(False)
+            bar.setFixedHeight(8)
+            bar.setStyleSheet(
+                'QProgressBar {background:#263449;border:0;border-radius:4px;}'
+                'QProgressBar::chunk {background:#3b82f6;border-radius:4px;}'
+            )
+            row_layout.addWidget(bar)
+            self.rows.addWidget(row)
+        self.rows.addStretch(1)
+
+
 class StatisticsPage(QWidget):
     def __init__(self, refresh, parent=None):
         super().__init__(parent)
         self.refresh = refresh
-        self.layout = QVBoxLayout(self)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(20, 18, 20, 18)
+        layout.setSpacing(14)
         header = QHBoxLayout()
         title = QLabel('Object Statistics')
         title.setStyleSheet('font-size:24px;font-weight:700;')
         header.addWidget(title)
         header.addStretch(1)
         header.addWidget(make_button('Refresh', refresh, 'Refresh statistics'))
-        self.layout.addLayout(header)
-        self.content = QGridLayout()
-        self.layout.addLayout(self.content)
-        self.layout.addStretch(1)
+        layout.addLayout(header)
 
-    def set_data(self, stats, events):
-        while self.content.count():
-            item = self.content.takeAt(0)
-            if item.widget():
-                item.widget().deleteLater()
+        self.metrics = QGridLayout()
+        self.metrics.setSpacing(12)
+        self.metric_values = {}
         for index, (title, key) in enumerate([
             ('Detected objects', 'total_detected_objects'),
             ('People', 'people_detected'),
             ('Vehicles', 'vehicles_detected'),
             ('Alerts', 'total_alerts'),
         ]):
-            card = QLabel(f"{title}\n{stats.get(key, 0)}")
+            card = QFrame()
+            card.setObjectName('statisticsCard')
             card.setStyleSheet(
-                'background:#111b2e;border:1px solid #263449;'
-                'border-radius:8px;padding:20px;font-size:18px;'
+                'QFrame#statisticsCard {background:#111b2e;'
+                'border:1px solid #263449;border-radius:8px;}'
             )
-            self.content.addWidget(card, 0, index)
+            card_layout = QVBoxLayout(card)
+            card_layout.setContentsMargins(16, 12, 16, 12)
+            label = QLabel(title)
+            label.setStyleSheet('color:#94a3b8;')
+            value = QLabel('0')
+            value.setStyleSheet(
+                'font-size:22px;font-weight:700;color:#e5e7eb;'
+            )
+            card_layout.addWidget(label)
+            card_layout.addWidget(value)
+            self.metric_values[key] = value
+            self.metrics.addWidget(card, 0, index)
+        layout.addLayout(self.metrics)
+
+        event_flow = QFrame()
+        event_flow.setStyleSheet(
+            'QFrame {background:#111b2e;border:1px solid #263449;'
+            'border-radius:8px;}'
+        )
+        flow_layout = QHBoxLayout(event_flow)
+        flow_layout.setContentsMargins(16, 10, 16, 10)
+        flow_layout.addWidget(QLabel('Event flow'))
+        flow_layout.addStretch(1)
+        self.entries = QLabel('Entries: 0')
+        self.exits = QLabel('Exits: 0')
+        flow_layout.addWidget(self.entries)
+        flow_layout.addWidget(self.exits)
+        layout.addWidget(event_flow)
+
+        breakdowns = QHBoxLayout()
+        breakdowns.setSpacing(12)
+        self.objects_breakdown = _StatisticsBreakdown('Events by object')
+        self.cameras_breakdown = _StatisticsBreakdown('Events by camera')
+        breakdowns.addWidget(self.objects_breakdown, 1)
+        breakdowns.addWidget(self.cameras_breakdown, 1)
+        layout.addLayout(breakdowns, 1)
+
+    def set_data(self, stats, events):
+        for key, label in self.metric_values.items():
+            label.setText(str(stats.get(key, 0)))
+
         enters = sum(
             1 for event in events
             if str(event.get('event_type', '')).upper() == 'ENTER'
@@ -334,44 +490,18 @@ class StatisticsPage(QWidget):
             1 for event in events
             if str(event.get('event_type', '')).upper() == 'EXIT'
         )
-        event_types = QLabel(f'Event types    Entries: {enters}    Exits: {exits}')
-        event_types.setStyleSheet(
-            'background:#111b2e;border:1px solid #263449;'
-            'border-radius:8px;padding:14px;',
-        )
-        self.content.addWidget(event_types, 1, 0, 1, 4)
+        self.entries.setText(f'Entries: {enters}')
+        self.exits.setText(f'Exits: {exits}')
+
         object_counts = {}
         camera_counts = {}
         for event in events:
-            name = event.get('object_name', 'unknown')
-            camera = event.get('camera_name', 'unknown')
+            name = event.get('object_name') or 'Unknown object'
+            camera = event.get('camera_name') or 'Unknown camera'
             object_counts[name] = object_counts.get(name, 0) + 1
             camera_counts[camera] = camera_counts.get(camera, 0) + 1
-        self.content.addWidget(self._breakdown('Events by object', object_counts), 2, 0, 1, 2)
-        self.content.addWidget(self._breakdown('Events by camera', camera_counts), 2, 2, 1, 2)
-
-    @staticmethod
-    def _breakdown(title, counts):
-        box = QFrame()
-        box.setStyleSheet('background:#111b2e;border-radius:8px;padding:12px;')
-        layout = QVBoxLayout(box)
-        layout.addWidget(QLabel(title))
-        if not counts:
-            layout.addWidget(QLabel('No events recorded.'))
-        for name, count in sorted(counts.items(), key=lambda item: -item[1]):
-            layout.addWidget(QLabel(f'{name}: {count}'))
-        return box
-
-
-class PlaceholderPage(QWidget):
-    def __init__(self, title, parent=None):
-        super().__init__(parent)
-        layout = QVBoxLayout(self)
-        label = QLabel(title)
-        label.setStyleSheet('font-size:24px;font-weight:700;')
-        layout.addWidget(label)
-        layout.addWidget(QLabel('This section is not implemented in the current system.'))
-        layout.addStretch(1)
+        self.objects_breakdown.set_counts(object_counts)
+        self.cameras_breakdown.set_counts(camera_counts)
 
 
 class SettingsPage(QWidget):
@@ -921,15 +1051,22 @@ class ZonesPage(QWidget):
             controls = QWidget()
             row = QHBoxLayout(controls)
             row.setContentsMargins(2, 0, 2, 0)
-            row.addWidget(QLabel(label), 1)
+            row.setSpacing(8)
+            zone_label = QLabel(label)
+            zone_label.setToolTip(label)
+            row.addWidget(zone_label, 1)
             row.addWidget(make_button(
                 'Edit',
                 lambda checked=False, item=zone: self._edit_zone(item),
+                'Edit zone settings',
             ))
             row.addWidget(make_button(
                 'Delete',
                 lambda checked=False, item=zone: self._delete_zone(item),
+                'Delete this zone',
             ))
+            controls.setMinimumHeight(48)
+            item.setSizeHint(controls.sizeHint().expandedTo(QSize(0, 48)))
             self.zone_list.setItemWidget(item, controls)
 
     def _edit_zone(self, zone):

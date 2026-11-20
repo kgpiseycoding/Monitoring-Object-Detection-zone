@@ -108,7 +108,7 @@ def main():
     try:
         api_process, _ = _start_local_api(api_url, data_dir)
         window = MainWindow(api_url)
-        window.show()
+        window.showMaximized()
         return app.exec()
     except Exception as error:
         QMessageBox.critical(None, 'Live Monitoring could not start', str(error))

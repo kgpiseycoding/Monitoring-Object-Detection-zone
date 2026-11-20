@@ -15,22 +15,26 @@ from PySide6.QtCore import QUrl
 
 
 APP_STYLESHEET = """
-QWidget { background: #0b1220; color: #e5e7eb; font-size: 13px; }
+QWidget { background: #0b1220; color: #e5e7eb; font-size: 14px; }
 QMainWindow, QDialog { background: #0b1220; }
 QFrame#sidebar { background: #101a2d; border: 0; }
 QPushButton, QToolButton, QComboBox, QLineEdit, QSpinBox, QDoubleSpinBox,
 QSlider, QTableWidget, QListWidget, QPlainTextEdit {
   background: #111b2e; border: 1px solid #263449; border-radius: 6px;
-  padding: 7px; color: #e5e7eb;
+  padding: 8px 10px; color: #e5e7eb;
 }
 QPushButton:hover, QToolButton:hover { background: #1b2b43; }
 QPushButton:checked { background: #2563eb; border-color: #3b82f6; }
 QPushButton:disabled { color: #718096; }
-QHeaderView::section { background: #111b2e; padding: 8px; border: 0; }
-QTableWidget { gridline-color: #263449; }
+QHeaderView::section {
+  background: #111b2e; padding: 10px 8px; border: 0; font-weight: 600;
+}
+QTableWidget { gridline-color: #263449; alternate-background-color: #0f192a; }
+QTableWidget::item { padding: 5px 7px; }
 QTableWidget::item:selected, QListWidget::item:selected {
   background: #1d4ed8; color: white;
 }
+QListWidget::item { padding: 7px 8px; border-radius: 4px; }
 QGroupBox { border: 1px solid #263449; border-radius: 8px;
   margin-top: 12px; padding: 12px; font-weight: 600; }
 QGroupBox::title { subcontrol-origin: margin; left: 10px; padding: 0 4px; }
