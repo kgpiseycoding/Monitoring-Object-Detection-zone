@@ -390,6 +390,37 @@ class DetectionProcessorTests(unittest.TestCase):
         )
         processor.release(1)
 
+    @patch('detection.processor.sys.platform', 'win32')
+    def test_opens_usb_camera_with_windows_directshow_backend(self):
+        processor = DetectionProcessor.__new__(DetectionProcessor)
+        processor._captures = {}
+        processor._capture_lock = threading.Lock()
+        capture = Mock()
+        capture.isOpened.return_value = True
+        stop_reading = threading.Event()
+        captured_frame = np.zeros((10, 10, 3), dtype=np.uint8)
+
+        def read_frame():
+            if stop_reading.wait(0.01):
+                return False, None
+            return True, captured_frame
+
+        capture.read.side_effect = read_frame
+        capture.release.side_effect = stop_reading.set
+
+        with patch(
+            'detection.processor.cv2.VideoCapture',
+            return_value=capture,
+        ) as video_capture:
+            frame = processor._read_frame(1, '0')
+
+        self.assertIsNotNone(frame)
+        self.assertEqual(
+            video_capture.call_args.args,
+            (0, cv2.CAP_DSHOW),
+        )
+        processor.release(1)
+
     def test_reads_latest_frame_from_continuous_capture(self):
         processor = DetectionProcessor.__new__(DetectionProcessor)
         processor._captures = {}

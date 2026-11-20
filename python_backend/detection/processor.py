@@ -1,4 +1,5 @@
 import os
+import sys
 import threading
 
 import cv2
@@ -295,7 +296,12 @@ class DetectionProcessor:
                     entry.stop_event.set()
                     entry.capture.release()
                 if isinstance(source, int):
-                    capture = cv2.VideoCapture(source, cv2.CAP_AVFOUNDATION)
+                    if sys.platform == 'win32':
+                        capture = cv2.VideoCapture(source, cv2.CAP_DSHOW)
+                    elif sys.platform == 'darwin':
+                        capture = cv2.VideoCapture(source, cv2.CAP_AVFOUNDATION)
+                    else:
+                        capture = cv2.VideoCapture(source)
                 elif source.lower().startswith(('rtsp://', 'rtsps://')):
                     os.environ.setdefault(
                         'OPENCV_FFMPEG_CAPTURE_OPTIONS',
