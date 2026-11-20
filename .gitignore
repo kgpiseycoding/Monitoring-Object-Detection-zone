@@ -1,25 +1,13 @@
 # macOS
 .DS_Store
 
-# Flutter / Dart
-**/.dart_tool/
+# IDE and build output
 **/build/
 **/.idea/
-**/.flutter-plugins
-**/.flutter-plugins-dependencies
-**/.packages
-**/ios/Pods/
 **/macos/Pods/
 **/DerivedData/
 **/xcuserdata/
 *.xcuserstate
-**/linux/flutter/ephemeral/
-**/macos/Flutter/ephemeral/
-**/windows/flutter/ephemeral/
-**/ios/Flutter/Generated.xcconfig
-**/ios/Flutter/flutter_export_environment.sh
-**/ios/Flutter/.last_build_id
-**/android/local.properties
 
 # Python
 __pycache__/

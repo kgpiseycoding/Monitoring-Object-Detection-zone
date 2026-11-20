@@ -2,34 +2,17 @@ $ErrorActionPreference = 'Stop'
 
 $scriptDir = Split-Path -Parent $PSCommandPath
 $rootDir = (Resolve-Path (Join-Path $scriptDir '..')).Path
-$flutterDir = Join-Path $rootDir 'flutter_app'
-$buildDir = Join-Path $flutterDir 'build'
+$buildDir = Join-Path $rootDir 'build'
 $timestamp = Get-Date -Format 'yyyyMMdd-HHmmss'
 $packageRoot = Join-Path $buildDir "windows-package-$timestamp"
 $packageDir = Join-Path $packageRoot 'Live Monitoring'
 $backendPackageDir = Join-Path $packageDir 'python_backend'
-$appBuildDir = Join-Path $buildDir 'windows\x64\runner\Release'
+$desktopPackageDir = Join-Path $packageDir 'python_desktop'
 $outputDir = Join-Path $buildDir 'installers'
 $installerScript = Join-Path $scriptDir 'windows\installer.iss'
 
-Push-Location $flutterDir
-try {
-    flutter build windows --release
-    if ($LASTEXITCODE -ne 0) {
-        throw 'Flutter Windows release build failed.'
-    }
-} finally {
-    Pop-Location
-}
-
-$appExecutable = Join-Path $appBuildDir 'live_monitoring.exe'
-if (-not (Test-Path -LiteralPath $appExecutable -PathType Leaf)) {
-    throw "Flutter output was not found at $appExecutable."
-}
-
-New-Item -ItemType Directory -Force -Path $packageDir, $backendPackageDir, $outputDir | Out-Null
-Get-ChildItem -LiteralPath $appBuildDir -Force |
-    Copy-Item -Destination $packageDir -Recurse -Force
+New-Item -ItemType Directory -Force -Path `
+    $packageDir, $backendPackageDir, $desktopPackageDir, $outputDir | Out-Null
 
 $backendSourceDir = Join-Path $rootDir 'python_backend'
 $runtimeDirectories = @(
@@ -70,6 +53,11 @@ foreach ($file in $runtimeFiles) {
     Copy-Item -LiteralPath $source -Destination $backendPackageDir
 }
 
+$desktopSourceDir = Join-Path $rootDir 'python_desktop'
+Get-ChildItem -LiteralPath $desktopSourceDir -Force |
+    Where-Object { $_.Name -notin @('__pycache__', 'tests') } |
+    Copy-Item -Destination $desktopPackageDir -Recurse -Force
+
 Copy-Item -LiteralPath (Join-Path $scriptDir 'windows\StartMonitoring.ps1') `
     -Destination $packageDir
 Copy-Item -LiteralPath (Join-Path $scriptDir 'windows\Start Live Monitoring.bat') `
@@ -89,13 +77,7 @@ if (-not (Test-Path -LiteralPath $innoPath -PathType Leaf)) {
     throw 'Inno Setup 6 is required. Install it from https://jrsoftware.org/isinfo.php.'
 }
 
-$versionLine = Select-String `
-    -Path (Join-Path $flutterDir 'pubspec.yaml') `
-    -Pattern '^version:\s*"?(\d+\.\d+\.\d+)'
-if (-not $versionLine) {
-    throw 'Could not read the app version from flutter_app/pubspec.yaml.'
-}
-$appVersion = $versionLine.Matches[0].Groups[1].Value
+$appVersion = '1.1.0'
 $outputBaseName = "LiveMonitoring-Windows-Setup-$timestamp"
 
 & $innoPath `

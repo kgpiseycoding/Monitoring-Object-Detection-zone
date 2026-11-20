@@ -16,26 +16,24 @@ jobs:
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: subosito/flutter-action@v2
+      - uses: actions/setup-python@v5
         with:
-          channel: stable
-          flutter-version: "3.47.5"
+          python-version: "3.11"
       - name: Build macOS DMG
         run: bash scripts/package_macos.sh
       - uses: actions/upload-artifact@v4
         with:
           name: LiveMonitoring-macOS
-          path: flutter_app/build/LiveMonitoring-macOS-full-*.dmg
+          path: build/LiveMonitoring-macOS-full-*.dmg
           if-no-files-found: error
 
   windows:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: subosito/flutter-action@v2
+      - uses: actions/setup-python@v5
         with:
-          channel: stable
-          flutter-version: "3.47.5"
+          python-version: "3.11"
       - name: Install Inno Setup
         run: choco install innosetup --yes --no-progress
       - name: Build Windows installer
@@ -44,5 +42,5 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: LiveMonitoring-Windows
-          path: flutter_app/build/installers/LiveMonitoring-Windows-Setup-*.exe
+          path: build/installers/LiveMonitoring-Windows-Setup-*.exe
           if-no-files-found: error

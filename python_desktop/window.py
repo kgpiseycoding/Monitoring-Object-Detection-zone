@@ -1,0 +1,257 @@
+import base64
+
+from PySide6.QtCore import QSettings, Qt, QTimer
+from PySide6.QtWidgets import (
+    QApplication,
+    QFrame,
+    QHBoxLayout,
+    QLabel,
+    QListWidget,
+    QListWidgetItem,
+    QMainWindow,
+    QMessageBox,
+    QStackedWidget,
+    QVBoxLayout,
+    QWidget,
+)
+
+from .api_client import ApiClient
+from .pages import (
+    CamerasPage,
+    DashboardPage,
+    EventsPage,
+    LivePage,
+    PlaceholderPage,
+    SettingsPage,
+    StatisticsPage,
+    ZonesPage,
+)
+from .streams import JsonWebSocketThread
+from .widgets import APP_STYLESHEET, DetectionSound, EventDetailsDialog
+
+
+NAV_ITEMS = [
+    'Dashboard',
+    'Live Monitoring',
+    'Camera Management',
+    'Detection Zones',
+    'Detection Events',
+    'Object Statistics',
+    'Reports',
+    'Settings',
+    'User Management',
+]
+
+
+class MainWindow(QMainWindow):
+    def __init__(self, base_url, parent=None):
+        super().__init__(parent)
+        self.api = ApiClient(base_url)
+        self.settings = QSettings('LiveMonitoring', 'LiveMonitoring')
+        self.cameras = []
+        self.zones = []
+        self.events = []
+        self.stats = {}
+        self.app_settings = {}
+        self.setWindowTitle('Live Monitoring')
+        self.resize(1440, 900)
+        self.setMinimumSize(980, 640)
+        self.setStyleSheet(APP_STYLESHEET)
+        self.detection_sound = DetectionSound()
+        self._build_ui()
+        self._open_streams()
+        self.refresh_data()
+        self.refresh_timer = QTimer(self)
+        self.refresh_timer.timeout.connect(lambda: self.refresh_data(silent=True))
+        self.refresh_timer.start(10000)
+
+    def _build_ui(self):
+        root = QWidget()
+        layout = QHBoxLayout(root)
+        layout.setContentsMargins(0, 0, 0, 0)
+        sidebar = QFrame()
+        sidebar.setObjectName('sidebar')
+        sidebar.setFixedWidth(190)
+        sidebar_layout = QVBoxLayout(sidebar)
+        brand = QLabel('LIVE\nMONITORING')
+        brand.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        brand.setStyleSheet(
+            'font-size:17px;font-weight:800;color:#60a5fa;padding:18px 4px;',
+        )
+        sidebar_layout.addWidget(brand)
+        self.navigation = QListWidget()
+        for label in NAV_ITEMS:
+            self.navigation.addItem(QListWidgetItem(label))
+        self.navigation.setCurrentRow(0)
+        self.navigation.currentRowChanged.connect(self._select_page)
+        sidebar_layout.addWidget(self.navigation, 1)
+        self.connection_status = QLabel('Starting…')
+        self.connection_status.setWordWrap(True)
+        self.connection_status.setStyleSheet('color:#94a3b8;padding:10px;')
+        sidebar_layout.addWidget(self.connection_status)
+        layout.addWidget(sidebar)
+
+        self.pages = QStackedWidget()
+        self.dashboard_page = DashboardPage(self.refresh_data, self.open_event)
+        self.live_page = LivePage(
+            self.open_event,
+            self.refresh_data,
+        )
+        self.camera_page = CamerasPage(self.api, self.refresh_data)
+        self.zone_page = ZonesPage(self.api, self.refresh_data)
+        self.events_page = EventsPage(self.api, self.open_event, self.refresh_data)
+        self.statistics_page = StatisticsPage(self.refresh_data)
+        self.reports_page = PlaceholderPage('Reports and analytics dashboard')
+        self.settings_page = SettingsPage(self.api, self._save_base_url)
+        self.users_page = PlaceholderPage('User and role management')
+        self.pages_list = [
+            self.dashboard_page,
+            self.live_page,
+            self.camera_page,
+            self.zone_page,
+            self.events_page,
+            self.statistics_page,
+            self.reports_page,
+            self.settings_page,
+            self.users_page,
+        ]
+        for page in self.pages_list:
+            self.pages.addWidget(page)
+        self.live_page.camera_action.connect(self._toggle_camera)
+        self.live_page.test_sound.connect(self.detection_sound.play)
+        self.zone_page.camera_action.connect(self._toggle_camera)
+        layout.addWidget(self.pages, 1)
+        self.setCentralWidget(root)
+        self.statusBar().showMessage('Ready')
+
+    def _select_page(self, index):
+        if 0 <= index < self.pages.count():
+            self.pages.setCurrentIndex(index)
+            if index == 1:
+                self.live_page.set_events(self.events)
+
+    def _open_streams(self):
+        self._stop_streams()
+        self.monitoring_stream = JsonWebSocketThread(
+            self.api.base_url,
+            '/ws/monitoring',
+            self,
+        )
+        self.monitoring_stream.message_received.connect(self._on_monitoring_message)
+        self.monitoring_stream.connection_changed.connect(self._on_monitoring_connection)
+        self.monitoring_stream.start()
+        self.events_stream = JsonWebSocketThread(
+            self.api.base_url,
+            '/ws/events',
+            self,
+        )
+        self.events_stream.message_received.connect(self._on_event_message)
+        self.events_stream.connection_changed.connect(self._on_events_connection)
+        self.events_stream.start()
+
+    def _stop_streams(self):
+        for name in ('monitoring_stream', 'events_stream'):
+            stream = getattr(self, name, None)
+            if stream is not None and stream.isRunning():
+                stream.stop()
+
+    def refresh_data(self, silent=False):
+        try:
+            data = self.api.load_dashboard()
+            self.cameras = data['cameras']
+            self.zones = data['zones']
+            self.events = data['events']
+            self.stats = data['statistics']
+            self.app_settings = data['settings']
+            self.dashboard_page.set_data(self.stats, self.events)
+            self.live_page.set_cameras(self.cameras)
+            self.live_page.set_events(self.events)
+            self.camera_page.set_cameras(self.cameras)
+            self.zone_page.set_data(self.cameras, self.zones)
+            self.events_page.set_events(self.events)
+            self.statistics_page.set_data(self.stats, self.events)
+            self.settings_page.set_data(self.app_settings)
+            self.connection_status.setText('API connected')
+            self.statusBar().showMessage('Dashboard refreshed', 3000)
+        except Exception as error:
+            self.connection_status.setText('API disconnected')
+            self.statusBar().showMessage(f'Backend unavailable: {error}')
+            if not silent:
+                QMessageBox.warning(self, 'Backend unavailable', str(error))
+
+    def _toggle_camera(self, camera):
+        action = 'disconnect' if camera.get('status') == 'connected' else 'connect'
+        try:
+            self.api.post(f"/api/cameras/{camera['id']}/{action}")
+            self.refresh_data(silent=True)
+        except Exception as error:
+            QMessageBox.critical(self, 'Camera operation failed', str(error))
+
+    def _on_monitoring_message(self, payload):
+        kind = payload.get('type')
+        if kind == 'frame' and payload.get('frame'):
+            try:
+                image_data = base64.b64decode(payload['frame'], validate=True)
+            except (ValueError, TypeError):
+                return
+            camera_id = payload.get('camera_id')
+            self.live_page.set_frame(
+                camera_id,
+                image_data,
+                payload.get('detections'),
+            )
+            self.zone_page.set_frame(camera_id, image_data)
+        elif kind == 'detection_captured':
+            if self.app_settings.get('alert_notifications', True):
+                self.detection_sound.play()
+
+    def _on_event_message(self, payload):
+        if not payload.get('id'):
+            return
+        self.events = [
+            payload,
+            *[event for event in self.events if event.get('id') != payload['id']],
+        ][:500]
+        self.live_page.set_events(self.events)
+        self.dashboard_page.set_data(self.stats, self.events)
+        self.events_page.set_events(self.events)
+
+    def _on_monitoring_connection(self, connected, message):
+        self.live_page.set_stream_status(connected, message)
+        if not connected and message:
+            self.statusBar().showMessage(f'Live stream disconnected: {message}')
+
+    def _on_events_connection(self, connected, message):
+        if not connected and message:
+            self.statusBar().showMessage(f'Event stream disconnected: {message}')
+
+    def open_event(self, event):
+        if not event:
+            return
+        dialog = EventDetailsDialog(event, self.api, self)
+        dialog.exec()
+
+    def _save_base_url(self, value):
+        candidate = value.rstrip('/')
+        if not candidate.startswith(('http://', 'https://')):
+            raise ValueError('Enter a valid HTTP or HTTPS API URL.')
+        current_url = self.api.base_url
+        self.api.set_base_url(candidate)
+        try:
+            health = self.api.get('/health')
+            if health.get('status') != 'ok':
+                raise RuntimeError('Backend health check did not succeed.')
+        except Exception:
+            self.api.set_base_url(current_url)
+            raise
+        self.settings.setValue('api_base_url', candidate)
+        self.settings_page.base_url.setText(candidate)
+        self._open_streams()
+        self.refresh_data(silent=True)
+
+    def closeEvent(self, event):
+        self.refresh_timer.stop()
+        self._stop_streams()
+        self.api.close()
+        super().closeEvent(event)
+
