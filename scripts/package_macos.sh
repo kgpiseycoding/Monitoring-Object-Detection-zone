@@ -3,20 +3,14 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 ROOT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
-BUILD_DIR="$ROOT_DIR/flutter_app/build"
+BUILD_DIR="$ROOT_DIR/build"
 TAG="$(date +%Y%m%d-%H%M%S)"
 PACKAGE_ROOT="$BUILD_DIR/macos-package-$TAG"
 PACKAGE_DIR="$PACKAGE_ROOT/Live Monitoring"
 LAUNCHER_APP="$PACKAGE_DIR/Start Live Monitoring.app"
 DMG_PATH="$BUILD_DIR/LiveMonitoring-macOS-full-$TAG.dmg"
 
-cd "$ROOT_DIR/flutter_app"
-flutter build macos --release
-
 mkdir -p "$PACKAGE_DIR"
-ditto \
-    "$BUILD_DIR/macos/Build/Products/Release/live_monitoring.app" \
-    "$PACKAGE_DIR/live_monitoring.app"
 BACKEND_PACKAGE_DIR="$PACKAGE_DIR/python_backend"
 mkdir -p "$BACKEND_PACKAGE_DIR"
 for directory in api camera config database detection events notifications tracking zones; do
@@ -34,6 +28,10 @@ for file in \
 do
     cp "$ROOT_DIR/python_backend/$file" "$BACKEND_PACKAGE_DIR/$file"
 done
+rsync -a --exclude='__pycache__/' \
+    --exclude='tests/' \
+    "$ROOT_DIR/python_desktop/" \
+    "$PACKAGE_DIR/python_desktop/"
 
 osacompile \
     -o "$LAUNCHER_APP" \

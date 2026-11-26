@@ -2,8 +2,8 @@ Live Monitoring for macOS
 
 1. Drag the "Live Monitoring" folder into Applications.
 2. Open "Start Live Monitoring.app" inside that folder.
-3. The launcher starts the API in the background and stops it when you quit
-   the dashboard. No Terminal window is opened.
+3. The launcher starts the Python desktop app and its local API. No Terminal
+   window is opened.
 
 Startup logs are saved to:
 ~/Library/Logs/Live Monitoring/launcher.log
@@ -14,8 +14,8 @@ scroll to Security, choose Open Anyway for Start Live Monitoring, then
 confirm Open.
 
 The first launch needs Python 3.9 or later and an internet connection. It
-installs the backend dependencies in your user Library and starts the local
-API. The dashboard opens after the API is ready.
+installs the Python desktop and backend dependencies in your user Library.
+The app starts the local API automatically.
 
 The backend's database and snapshots are saved under:
 ~/Library/Application Support/Live Monitoring
