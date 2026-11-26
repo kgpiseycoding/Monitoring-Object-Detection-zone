@@ -56,3 +56,11 @@ class CameraManager:
             conn.execute('UPDATE cameras SET status = ? WHERE id = ?', ('disconnected', camera_id))
             conn.commit()
         return self.get_camera(camera_id)
+
+    def disconnect_all(self):
+        with get_connection() as conn:
+            conn.execute(
+                'UPDATE cameras SET status = ? WHERE status = ?',
+                ('disconnected', 'connected'),
+            )
+            conn.commit()
