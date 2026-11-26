@@ -83,20 +83,29 @@ class TelegramNotifier:
             )
             return False
 
-        if not response.is_success:
-            logger.error(
-                'Telegram photo delivery failed (HTTP %s).',
-                response.status_code,
-            )
-            return False
-
         try:
             result = response.json()
         except ValueError:
-            logger.error('Telegram returned an invalid response for sendPhoto.')
+            result = None
+
+        description = (
+            result.get('description')
+            if isinstance(result, dict)
+            else None
+        )
+
+        if not response.is_success:
+            logger.error(
+                'Telegram photo delivery failed (HTTP %s): %s',
+                response.status_code,
+                description or 'no error description',
+            )
             return False
 
         if not isinstance(result, dict) or result.get('ok') is not True:
-            logger.error('Telegram rejected a sendPhoto request.')
+            logger.error(
+                'Telegram rejected a sendPhoto request: %s',
+                description or 'no error description',
+            )
             return False
         return True
