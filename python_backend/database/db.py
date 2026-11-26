@@ -80,7 +80,7 @@ def init_db():
     if cursor.fetchone()[0] == 0:
         conn.execute(
             'INSERT INTO cameras (name, source_url, camera_type, status) VALUES (?, ?, ?, ?)',
-            ('Mac Camera', '0', 'usb', 'connected'),
+            ('Mac Camera', '0', 'usb', 'disconnected'),
         )
         conn.execute(
             'INSERT INTO cameras (name, source_url, camera_type, status) VALUES (?, ?, ?, ?)',

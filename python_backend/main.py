@@ -61,6 +61,7 @@ TELEGRAM_SEND_INTERVAL_SECONDS = 1
 @app.on_event('startup')
 async def startup_event():
     init_db()
+    camera_manager.disconnect_all()
     telegram_workers.append(
         asyncio.create_task(telegram_sender_worker())
     )
@@ -256,6 +257,7 @@ async def shutdown_event():
         await asyncio.gather(*telegram_workers, return_exceptions=True)
     telegram_workers.clear()
     processor.close()
+    camera_manager.disconnect_all()
 
 
 @app.websocket('/ws/monitoring')
