@@ -61,9 +61,22 @@ class TelegramNotifierTests(unittest.TestCase):
     )
     @patch('notifications.telegram.httpx.post')
     def test_reports_telegram_api_failure(self, post):
-        post.return_value = Mock(is_success=False, status_code=400)
+        post.return_value = Mock(
+            is_success=False,
+            status_code=400,
+        )
+        post.return_value.json.return_value = {
+            'ok': False,
+            'description': 'Bad Request: chat not found',
+        }
         notifier = TelegramNotifier()
-        self.assertFalse(notifier.send_photo(b'jpeg-bytes', 'Object detected'))
+
+        with self.assertLogs('notifications.telegram', level='ERROR') as logs:
+            self.assertFalse(
+                notifier.send_photo(b'jpeg-bytes', 'Object detected'),
+            )
+
+        self.assertIn('chat not found', logs.output[0])
 
     @patch.dict(os.environ, {}, clear=True)
     def test_saves_credentials_privately_and_applies_them_without_restart(self):
