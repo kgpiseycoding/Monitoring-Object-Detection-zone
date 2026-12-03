@@ -14,9 +14,15 @@ __pycache__/
 *.py[cod]
 *.egg-info/
 .venv/
+python_backend/#/
+python_backend/first/
+python_backend/only/
+python_backend/time/
 venv/
 env/
 .env
+*.pt
+*.onnx
 .pytest_cache/
 .mypy_cache/
 .ruff_cache/
