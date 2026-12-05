@@ -47,6 +47,7 @@ class DetectionProcessorTests(unittest.TestCase):
             detectMultiScale=Mock(return_value=[])
         )
         processor._inference_lock = threading.Lock()
+        processor._processed_raw_frames = {}
         processor._read_frame = Mock(
             return_value=np.zeros((100, 100, 3), dtype=np.uint8)
         )
@@ -80,6 +81,10 @@ class DetectionProcessorTests(unittest.TestCase):
         self.assertEqual(processor.model.predict.call_args.kwargs['imgsz'], 512)
         self.assertIn('device', processor.model.predict.call_args.kwargs)
         self.assertIsNotNone(frame)
+        np.testing.assert_array_equal(
+            processor.raw_frame_for_last_detection(1),
+            np.zeros((100, 100, 3), dtype=np.uint8),
+        )
 
     def test_marks_alerts_only_for_selected_objects_inside_enabled_zone(self):
         boxes = [
@@ -425,13 +430,23 @@ class DetectionProcessorTests(unittest.TestCase):
         processor = DetectionProcessor.__new__(DetectionProcessor)
         processor._captures = {}
         processor._capture_lock = threading.Lock()
+        processor._frame_callback = None
         first_frame = np.zeros((10, 10, 3), dtype=np.uint8)
         latest_frame = np.ones((10, 10, 3), dtype=np.uint8)
         latest_frame_read = threading.Event()
+        captured_frames = []
+        two_frames_recorded = threading.Event()
         stop_reading = threading.Event()
         read_count = 0
         capture = Mock()
         capture.isOpened.return_value = True
+
+        def record_frame(camera_id, frame):
+            captured_frames.append((camera_id, frame.copy()))
+            if len(captured_frames) == 2:
+                two_frames_recorded.set()
+
+        processor.set_frame_callback(record_frame)
 
         def read_frame():
             nonlocal read_count
@@ -457,6 +472,10 @@ class DetectionProcessorTests(unittest.TestCase):
 
         self.assertIsNotNone(initial_frame)
         np.testing.assert_array_equal(frame, latest_frame)
+        self.assertTrue(two_frames_recorded.wait(timeout=1))
+        self.assertEqual([camera_id for camera_id, _ in captured_frames], [1, 1])
+        np.testing.assert_array_equal(captured_frames[0][1], first_frame)
+        np.testing.assert_array_equal(captured_frames[1][1], latest_frame)
         processor.release(1)
 
 

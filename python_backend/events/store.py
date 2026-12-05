@@ -34,8 +34,11 @@ class EventStore:
         with get_connection() as conn:
             cursor = conn.execute(
                 '''
-                INSERT INTO detection_events (camera_id, zone_id, object_name, tracking_id, confidence, event_type, timestamp, snapshot_path)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                INSERT INTO detection_events (
+                    camera_id, zone_id, object_name, tracking_id, confidence,
+                    event_type, timestamp, snapshot_path, video_path
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ''',
                 (
                     payload['camera_id'],
@@ -46,6 +49,7 @@ class EventStore:
                     payload['event_type'],
                     payload.get('timestamp', datetime.utcnow().isoformat()),
                     payload.get('snapshot_path'),
+                    payload.get('video_path'),
                 ),
             )
             event_id = cursor.lastrowid
@@ -74,3 +78,11 @@ class EventStore:
                 (event_id,),
             ).fetchone()
             return dict(row)
+
+    def update_video_path(self, event_id: int, video_path: str):
+        with get_connection() as conn:
+            conn.execute(
+                'UPDATE detection_events SET video_path = ? WHERE id = ?',
+                (video_path, event_id),
+            )
+            conn.commit()

@@ -4,11 +4,23 @@ from unittest.mock import patch
 
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 
-from PySide6.QtCore import QObject, Signal
+from PySide6.QtCore import QBuffer, QIODevice, QObject, Signal
+from PySide6.QtGui import QImage
 from PySide6.QtWidgets import QApplication, QLabel, QPushButton
 
-from python_desktop.pages import CamerasPage, StatisticsPage, ZonesPage
-from python_desktop.widgets import APP_STYLESHEET
+from python_desktop.pages import (
+    CameraDialog,
+    CamerasPage,
+    EventsPage,
+    LivePage,
+    StatisticsPage,
+    ZonesPage,
+)
+from python_desktop.widgets import (
+    APP_STYLESHEET,
+    EventDetailsDialog,
+    SnapshotPreviewDialog,
+)
 from python_desktop.window import MainWindow
 
 
@@ -123,6 +135,102 @@ class DesktopWindowTests(unittest.TestCase):
         self.assertEqual(page.entries.text(), 'Entries: 1')
         page.close()
 
+    def test_statistics_show_entries_and_exits_per_zone(self):
+        page = StatisticsPage(lambda: None)
+        page.set_data(
+            {},
+            [
+                {'zone_name': 'Gate', 'event_type': 'ENTER'},
+                {'zone_name': 'Gate', 'event_type': 'ENTER'},
+                {'zone_name': 'Gate', 'event_type': 'EXIT'},
+            ],
+        )
+
+        labels = [
+            label.text()
+            for label in page.zone_flow_breakdown.findChildren(QLabel)
+        ]
+        self.assertIn('Gate', labels)
+        self.assertIn('IN: 2', labels)
+        self.assertIn('OUT: 1', labels)
+        page.close()
+
+    def test_events_video_column_has_one_click_play_and_recording_status(self):
+        played_events = []
+        page = EventsPage(
+            _FakeApi(),
+            lambda _event: None,
+            lambda: None,
+            play_event=played_events.append,
+        )
+        video_event = {'id': 12, 'event_type': 'EXIT', 'video_path': 'visit_12.mp4'}
+        page.set_events([
+            video_event,
+            {'id': 14, 'event_type': 'ENTER', 'video_path': 'visit_12.mp4'},
+            {'id': 13, 'event_type': 'ENTER', 'video_path': None},
+        ])
+
+        play_button = page.table.cellWidget(0, 7)
+        self.assertEqual(play_button.text(), 'Play')
+        play_button.click()
+        self.assertEqual(played_events, [video_event])
+        self.assertEqual(page.table.item(1, 7).text(), 'Same clip')
+        self.assertEqual(page.table.item(2, 7).text(), 'Recording...')
+        page.close()
+
+    def test_event_details_can_open_an_enlarged_snapshot(self):
+        image = QImage(160, 120, QImage.Format.Format_RGB32)
+        image.fill(0xFFFFFFFF)
+        buffer = QBuffer()
+        buffer.open(QIODevice.OpenModeFlag.WriteOnly)
+        image.save(buffer, 'PNG')
+        image_bytes = bytes(buffer.data())
+        buffer.close()
+
+        class _SnapshotApi:
+            def snapshot(self, event_id):
+                return image_bytes if event_id == 15 else b''
+
+        dialog = EventDetailsDialog(
+            {'id': 15, 'object_name': 'person', 'event_type': 'EXIT'},
+            _SnapshotApi(),
+        )
+        self.assertTrue(dialog.view_snapshot_button.isEnabled())
+        with patch('python_desktop.widgets.SnapshotPreviewDialog') as preview:
+            dialog.view_snapshot_button.click()
+
+        preview.assert_called_once_with(dialog.snapshot_pixmap, dialog)
+        preview.return_value.exec.assert_called_once_with()
+
+        viewer = SnapshotPreviewDialog(dialog.snapshot_pixmap)
+        viewer.resize(700, 500)
+        viewer.show()
+        self.application.processEvents()
+        self.assertGreater(viewer.image.pixmap().width(), image.width())
+        viewer.close()
+        dialog.close()
+
+    def test_camera_dialog_shows_full_camera_type_options(self):
+        dialog = CameraDialog()
+        self.assertGreaterEqual(dialog.minimumWidth(), 420)
+        self.assertGreaterEqual(dialog.kind.minimumWidth(), 180)
+        self.assertGreaterEqual(dialog.kind.view().minimumWidth(), 180)
+        dialog.close()
+
+    def test_live_camera_frame_grows_for_single_view_layout(self):
+        page = LivePage(lambda _event: None, lambda: None)
+        page.set_cameras([{
+            'id': 1,
+            'name': 'Entrance',
+            'status': 'disconnected',
+        }])
+
+        canvas = page._camera_widgets[1][4]
+        self.assertEqual(canvas.minimumHeight(), 280)
+        page.views.setCurrentIndex(0)
+        self.assertEqual(canvas.minimumHeight(), 380)
+        page.close()
+
     def test_camera_table_masks_password_and_keeps_action_labels_visible(self):
         page = CamerasPage(_FakeApi(), lambda: None)
         page.set_cameras([{
@@ -174,6 +282,20 @@ class DesktopWindowTests(unittest.TestCase):
         self.assertGreaterEqual(item.sizeHint().height(), 48)
         self.assertEqual([button.text() for button in buttons], ['Edit', 'Delete'])
         self.assertTrue(all(button.height() >= 30 for button in buttons))
+        page.close()
+
+    def test_detection_zone_preview_and_list_can_be_resized(self):
+        page = ZonesPage(_FakeApi(), lambda: None)
+        page.resize(1000, 700)
+        page.show()
+        self.application.processEvents()
+
+        page.content_splitter.setSizes([650, 250])
+        self.application.processEvents()
+        preview_width, list_width = page.content_splitter.sizes()
+
+        self.assertIs(page.content_splitter.widget(0), page.canvas)
+        self.assertGreater(preview_width, list_width)
         page.close()
 
 

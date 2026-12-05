@@ -6,6 +6,8 @@ import os
 from pathlib import Path
 import time
 
+import cv2
+import numpy as np
 from dotenv import load_dotenv
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
@@ -17,12 +19,12 @@ from config.settings import API_HOST, API_PORT
 from database.db import init_db
 from detection.processor import DetectionProcessor
 from events.store import EventStore
+from events.visits import ZoneVisitManager
 from notifications.telegram import (
-    TelegramPhotoQueue,
+    TelegramMediaQueue,
     TelegramNotifier,
 )
-from tracking.byte_tracker import ByteTrackAdapter
-from zones.geometry import detection_is_in_zone
+from tracking.object_tracker import ObjectTracker
 from zones.manager import ZoneManager
 
 data_dir = Path(
@@ -44,14 +46,15 @@ app.include_router(api_router)
 
 camera_manager = CameraManager()
 processor = DetectionProcessor()
-tracker = ByteTrackAdapter()
+tracker = ObjectTracker()
 event_store = EventStore()
+zone_visit_manager = ZoneVisitManager(event_store)
+processor.set_frame_callback(zone_visit_manager.record_camera_frame)
 zone_manager = ZoneManager()
 telegram_notifier = TelegramNotifier()
 connected_clients = {'monitoring': set(), 'events': set()}
 last_event_at = {}
-last_telegram_capture_at = {}
-telegram_photo_queue = TelegramPhotoQueue()
+telegram_photo_queue = TelegramMediaQueue()
 telegram_workers = []
 logger = logging.getLogger(__name__)
 EVENT_COOLDOWN_SECONDS = 2
@@ -70,23 +73,27 @@ async def startup_event():
 
 async def telegram_sender_worker():
     while True:
-        photo, caption = await telegram_photo_queue.get()
+        media_type, media, caption = await telegram_photo_queue.get()
         try:
-            delivered = await asyncio.to_thread(
-                telegram_notifier.send_photo,
-                photo,
-                caption,
+            sender = (
+                telegram_notifier.send_photo
+                if media_type == 'photo'
+                else telegram_notifier.send_video
             )
+            delivered = await asyncio.to_thread(sender, media, caption)
             if not delivered:
-                logger.warning('Telegram photo was not delivered.')
+                logger.warning('Telegram %s was not delivered.', media_type)
             else:
                 for ws in tuple(connected_clients['monitoring']):
                     try:
-                        await ws.send_json({'type': 'telegram_photo_sent'})
+                        await ws.send_json({'type': 'telegram_media_sent'})
                     except Exception:
                         connected_clients['monitoring'].discard(ws)
         except Exception:
-            logger.exception('Telegram photo delivery failed unexpectedly.')
+            logger.exception(
+                'Telegram %s delivery failed unexpectedly.',
+                media_type,
+            )
         finally:
             telegram_photo_queue.task_done()
         await asyncio.sleep(TELEGRAM_SEND_INTERVAL_SECONDS)
@@ -98,6 +105,40 @@ async def notify_detection_captured():
             await ws.send_json({'type': 'detection_captured'})
         except Exception:
             connected_clients['monitoring'].discard(ws)
+
+
+async def publish_event(payload):
+    for ws in tuple(connected_clients['events']):
+        try:
+            await ws.send_json(payload)
+        except Exception:
+            connected_clients['events'].discard(ws)
+    if not (
+        payload.get('event_type') == 'ENTER'
+        and payload.get('video_path')
+    ):
+        await notify_detection_captured()
+
+
+async def publish_events(events):
+    for payload in events:
+        await publish_event(payload)
+
+
+def enqueue_telegram_media(media_items):
+    if not telegram_notifier.enabled:
+        return
+    for item in media_items:
+        if item['type'] == 'photo':
+            telegram_photo_queue.put_photo_nowait(
+                item['data'],
+                item['caption'],
+            )
+        elif item['type'] == 'video':
+            telegram_photo_queue.put_video_nowait(
+                item['data'],
+                item['caption'],
+            )
 
 
 async def background_detection_loop():
@@ -115,6 +156,12 @@ async def background_detection_loop():
             for camera in cameras:
                 if camera['id'] not in connected_camera_ids:
                     processor.release(camera['id'])
+                    tracker.reset_camera(camera['id'])
+                    closed_events, media = zone_visit_manager.close_camera(
+                        camera['id']
+                    )
+                    await publish_events(closed_events)
+                    enqueue_telegram_media(media)
             for camera in cameras:
                 if camera['status'] != 'connected':
                     continue
@@ -126,7 +173,21 @@ async def background_detection_loop():
                     camera_zones,
                     settings['confidence_threshold'],
                 )
-                tracked = tracker.update(detections)
+                tracked = tracker.update(
+                    detections,
+                    camera_id=camera['id'],
+                )
+                snapshot_frame = processor.raw_frame_for_last_detection(
+                    camera['id'],
+                )
+                frame_image = (
+                    cv2.imdecode(
+                        np.frombuffer(frame, dtype=np.uint8),
+                        cv2.IMREAD_COLOR,
+                    )
+                    if frame
+                    else None
+                )
                 if connected_clients['monitoring']:
                     frame_payload = {
                         'type': 'frame',
@@ -152,98 +213,59 @@ async def background_detection_loop():
                         except Exception:
                             connected_clients['monitoring'].discard(ws)
                 if not settings['restricted_zone_protection']:
+                    closed_events, media = zone_visit_manager.close_camera(
+                        camera['id']
+                    )
+                    await publish_events(closed_events)
+                    enqueue_telegram_media(media)
                     continue
-                for item in tracked:
-                    enabled_zones = [zone for zone in camera_zones if zone['enabled']]
-                    matching_zones = [
-                        zone for zone in enabled_zones
-                        if (not zone['selected_categories']
-                            or item['object_name'] in zone['selected_categories'])
-                        and detection_is_in_zone(item, zone)
-                    ]
-                    if not camera_zones:
-                        matching_zones = [None]
+                events, media = zone_visit_manager.process_frame(
+                    camera['id'],
+                    camera['name'],
+                    camera_zones,
+                    tracked,
+                    frame_image,
+                    frames_per_second=processor.frame_rate(camera['id']),
+                    snapshot_frame=snapshot_frame,
+                )
+                await publish_events(events)
+                enqueue_telegram_media(media)
 
-                    for zone in matching_zones:
-                        create_event = zone is None or zone['alert_enabled']
-                        send_telegram = zone is not None and zone['telegram_enabled']
-                        if not create_event and not send_telegram:
-                            continue
+                if not camera_zones:
+                    now = time.monotonic()
+                    for item in tracked:
                         event_key = (
                             camera['id'],
-                            zone['id'] if zone else None,
+                            None,
                             item['object_name'],
                         )
-                        now = time.monotonic()
-                        timestamp = datetime.utcnow().isoformat()
-                        event_captured = False
-                        if create_event:
-                            if (
-                                now - last_event_at.get(event_key, 0)
-                                >= EVENT_COOLDOWN_SECONDS
-                            ):
-                                last_event_at[event_key] = now
-                                payload = {
-                                    'camera_id': camera['id'],
-                                    'zone_id': zone['id'] if zone else None,
-                                    'camera_name': camera['name'],
-                                    'zone_name': zone['name'] if zone else 'Outside zones',
-                                    'object_name': item['object_name'],
-                                    'tracking_id': item.get('track_id', item['tracking_id']),
-                                    'confidence': item.get('confidence') or 0.0,
-                                    'event_type': 'ENTER',
-                                    'timestamp': timestamp,
-                                    'snapshot_path': None,
-                                }
-                                saved_event = event_store.add_event(
-                                    payload,
-                                    snapshot_bytes=item.get('_snapshot_jpeg') or frame,
-                                )
-                                payload['id'] = saved_event['id']
-                                payload['snapshot_path'] = saved_event['snapshot_path']
-                                event_captured = True
-                                for ws in tuple(connected_clients['events']):
-                                    try:
-                                        await ws.send_json(payload)
-                                    except Exception:
-                                        connected_clients['events'].discard(ws)
-                                await notify_detection_captured()
-
-                        if send_telegram:
-                            caption = (
-                                f"{item['object_name']} detected in {zone['name']}\n"
-                                f"Camera: {camera['name']}\n"
-                                + (
-                                    ''
-                                    if item['object_name'] == 'face'
-                                    else f"Confidence: {item['confidence']:.0%}\n"
-                                )
-                                + f"Time: {timestamp}"
-                            )
-                            photo = item.get('_snapshot_jpeg')
-                            last_capture_at = last_telegram_capture_at.get(event_key)
-                            if (
-                                last_capture_at is not None
-                                and now - last_capture_at
-                                < EVENT_COOLDOWN_SECONDS
-                            ):
-                                continue
-                            if photo:
-                                if telegram_notifier.enabled:
-                                    telegram_photo_queue.put_photo_nowait(
-                                        photo, caption
-                                    )
-                                last_telegram_capture_at[event_key] = now
-                                if not event_captured:
-                                    await notify_detection_captured()
-                            else:
-                                logger.warning(
-                                    'No detection photo was available for '
-                                    'camera %s, zone %s, object %s.',
-                                    camera['id'],
-                                    zone['id'],
-                                    item['object_name'],
-                                )
+                        if (
+                            now - last_event_at.get(event_key, 0)
+                            < EVENT_COOLDOWN_SECONDS
+                        ):
+                            continue
+                        last_event_at[event_key] = now
+                        payload = {
+                            'camera_id': camera['id'],
+                            'zone_id': None,
+                            'camera_name': camera['name'],
+                            'zone_name': 'Outside zones',
+                            'object_name': item['object_name'],
+                            'tracking_id': item['track_id'],
+                            'confidence': item.get('confidence') or 0.0,
+                            'event_type': 'ENTER',
+                            'timestamp': datetime.utcnow().isoformat(),
+                            'snapshot_path': None,
+                            'video_path': None,
+                        }
+                        saved_event = event_store.add_event(
+                            payload,
+                            snapshot_bytes=frame,
+                        )
+                        payload.update(saved_event)
+                        payload['camera_name'] = camera['name']
+                        payload['zone_name'] = 'Outside zones'
+                        await publish_event(payload)
         except Exception:
             logger.exception('Detection loop iteration failed')
         await asyncio.sleep(0.01 if connected_camera_ids else 0.1)
@@ -256,6 +278,7 @@ async def shutdown_event():
     if telegram_workers:
         await asyncio.gather(*telegram_workers, return_exceptions=True)
     telegram_workers.clear()
+    zone_visit_manager.close_all()
     processor.close()
     camera_manager.disconnect_all()
 

@@ -46,7 +46,8 @@ def init_db():
             confidence REAL NOT NULL,
             event_type TEXT NOT NULL,
             timestamp TEXT NOT NULL,
-            snapshot_path TEXT
+            snapshot_path TEXT,
+            video_path TEXT
         );
     ''')
     conn.execute('''
@@ -73,6 +74,16 @@ def init_db():
     if 'telegram_enabled' not in zone_columns:
         conn.execute(
             'ALTER TABLE zones ADD COLUMN telegram_enabled INTEGER NOT NULL DEFAULT 0'
+        )
+    event_columns = {
+        row['name']
+        for row in conn.execute(
+            'PRAGMA table_info(detection_events)'
+        ).fetchall()
+    }
+    if 'video_path' not in event_columns:
+        conn.execute(
+            'ALTER TABLE detection_events ADD COLUMN video_path TEXT'
         )
     conn.commit()
 

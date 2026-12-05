@@ -1,12 +1,13 @@
+import re
 from typing import Optional
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response, StreamingResponse
 
 from app_settings import app_settings
 from camera.manager import CameraManager
-from config.settings import SNAPSHOT_DIR
+from config.settings import SNAPSHOT_DIR, VIDEO_DIR
 from events.store import EventStore
 from notifications.telegram import (
     get_telegram_settings,
@@ -185,6 +186,78 @@ def get_event_snapshot(event_id: int):
     return FileResponse(path, media_type='image/jpeg')
 
 
+@router.get('/events/{event_id}/video')
+def get_event_video(event_id: int, request: Request):
+    event = event_store.get_event(event_id)
+    if event is None:
+        raise HTTPException(status_code=404, detail='Event not found')
+    filename = event.get('video_path')
+    if not filename:
+        raise HTTPException(
+            status_code=404,
+            detail='No video clip is available for this event',
+        )
+    path = (VIDEO_DIR / filename).resolve()
+    if path.parent != VIDEO_DIR.resolve() or not path.is_file():
+        raise HTTPException(status_code=404, detail='Video clip not found')
+
+    file_size = path.stat().st_size
+    start = 0
+    end = file_size - 1
+    status_code = 200
+    headers = {'Accept-Ranges': 'bytes'}
+    range_header = request.headers.get('range', '').strip()
+    match = re.fullmatch(r'bytes=(\d*)-(\d*)', range_header)
+    if match and (match.group(1) or match.group(2)):
+        if match.group(1):
+            start = int(match.group(1))
+            end = int(match.group(2)) if match.group(2) else file_size - 1
+            if file_size == 0 or start >= file_size or end < start:
+                return Response(
+                    status_code=416,
+                    headers={
+                        'Accept-Ranges': 'bytes',
+                        'Content-Range': f'bytes */{file_size}',
+                    },
+                )
+            end = min(end, file_size - 1)
+        else:
+            suffix_length = int(match.group(2))
+            if file_size == 0 or suffix_length == 0:
+                return Response(
+                    status_code=416,
+                    headers={
+                        'Accept-Ranges': 'bytes',
+                        'Content-Range': f'bytes */{file_size}',
+                    },
+                )
+            start = max(0, file_size - suffix_length)
+            end = file_size - 1
+        status_code = 206
+        headers['Content-Range'] = f'bytes {start}-{end}/{file_size}'
+
+    content_length = max(0, end - start + 1)
+    headers['Content-Length'] = str(content_length)
+    return StreamingResponse(
+        _iter_video_bytes(path, start, content_length),
+        status_code=status_code,
+        media_type='video/mp4',
+        headers=headers,
+    )
+
+
+def _iter_video_bytes(path, start, length):
+    with path.open('rb') as video_file:
+        video_file.seek(start)
+        remaining = length
+        while remaining:
+            chunk = video_file.read(min(64 * 1024, remaining))
+            if not chunk:
+                break
+            remaining -= len(chunk)
+            yield chunk
+
+
 @router.get('/statistics')
 def statistics():
     cameras = camera_manager.list_cameras()
@@ -194,9 +267,19 @@ def statistics():
         'total_cameras': len(cameras),
         'active_cameras': sum(1 for camera in cameras if camera['status'] == 'connected'),
         'disconnected_cameras': sum(1 for camera in cameras if camera['status'] != 'connected'),
-        'total_detected_objects': sum(1 for _ in events),
-        'people_detected': sum(1 for item in events if item['object_name'] == 'person'),
-        'vehicles_detected': sum(1 for item in events if item['object_name'] in {'car', 'motorcycle', 'truck', 'bus'}),
+        'total_detected_objects': sum(
+            1 for item in events if item['event_type'] == 'ENTER'
+        ),
+        'people_detected': sum(
+            1 for item in events
+            if item['event_type'] == 'ENTER'
+            and item['object_name'] == 'person'
+        ),
+        'vehicles_detected': sum(
+            1 for item in events
+            if item['event_type'] == 'ENTER'
+            and item['object_name'] in {'car', 'motorcycle', 'truck', 'bus'}
+        ),
         'active_zones': sum(1 for zone in zones if zone['enabled']),
         'total_alerts': sum(1 for item in events if item['event_type'] in {'ENTER', 'EXIT'}),
         'todays_events': len(events),
