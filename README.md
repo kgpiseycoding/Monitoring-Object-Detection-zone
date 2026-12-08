@@ -28,9 +28,15 @@ The API is available at `http://127.0.0.1:8000` while the desktop app is running
 
 ## Installers
 
-The macOS DMG and Windows installer contain the Python UI and backend source. Build them on their respective platforms using `scripts/package_macos.sh` or `scripts/package_windows.ps1`. The Windows build requires Inno Setup 6. On first launch, Python 3.9+ and an internet connection are required to install application dependencies. Telegram credentials, the database, and snapshots stay under the platform's private application-data directory; installers do not contain credentials.
+The Windows installer is a standalone 64-bit application for Windows 10 and 11. It bundles Python, the PySide6 UI, FastAPI backend, CUDA-enabled PyTorch with CPU fallback, OpenCV resources, and the YOLO11n model. End users do not need Python, an IDE, or internet access to install or launch it. On computers without a compatible NVIDIA GPU, inference falls back to CPU; CUDA acceleration requires a compatible NVIDIA driver.
 
-The **Build installers** GitHub Actions workflow builds macOS and Windows installers on their respective platforms. Run it manually from the Actions tab or push a `v*` tag, then download the artifacts from the workflow run. The installers do not contain Telegram credentials.
+To build locally on Windows, install 64-bit Python 3.11 and Inno Setup 6, then run `build_windows.bat`. It creates `build/installer/MonitoringObjectDetection_Setup.exe`. To build remotely, run **Build Windows installer** from GitHub Actions or push a `v*` tag. Download the `MonitoringObjectDetection-Windows` artifact from that workflow run; for tags, the installer is also attached to the GitHub release. The macOS DMG remains the existing source-based package and is outside this Windows packaging change.
+
+On a clean Windows 10/11 x64 computer, double-click the downloaded setup file, complete the wizard, and launch the app from Start or the optional desktop shortcut. Uninstall it through Windows **Installed apps**. The application keeps its database, snapshots, videos, Ultralytics settings, and `desktop.log`/`backend.log` files in `%LOCALAPPDATA%\Live Monitoring`, not in the protected installation directory. The installer excludes `.env`, log, and database files and does not contain Telegram credentials. No Windows `.ico` asset currently exists, so Windows uses the default executable and installer icon.
+
+### Redistribution licensing
+
+Review [THIRD_PARTY_NOTICES.txt](./THIRD_PARTY_NOTICES.txt) before distributing the installer. In particular, Ultralytics identifies its community software as AGPL-3.0 and requires an Enterprise License for commercial or proprietary deployment that does not comply with AGPL; confirm the obligations for this project and the bundled model before publishing releases. Qt/PySide6 and CUDA dependency licenses also apply. This notice is not legal advice.
 
 ## Notes
 

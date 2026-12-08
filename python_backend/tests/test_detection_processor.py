@@ -1,15 +1,43 @@
 import os
+import sys
+import tempfile
 import threading
 import unittest
+from pathlib import Path
 from unittest.mock import Mock, patch
 
 import cv2
 import numpy as np
 
-from detection.processor import DetectionProcessor
+from detection.processor import DetectionProcessor, _model_path
 
 
 class DetectionProcessorTests(unittest.TestCase):
+    def test_model_path_resolves_from_backend_source(self):
+        expected = Path(__file__).resolve().parents[1] / 'yolo11n.pt'
+
+        self.assertEqual(_model_path(), str(expected))
+
+    def test_model_path_resolves_from_frozen_bundle(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            model_path = Path(temp_dir) / 'python_backend' / 'yolo11n.pt'
+            model_path.parent.mkdir()
+            model_path.touch()
+            with (
+                patch.object(sys, 'frozen', True, create=True),
+                patch.object(sys, '_MEIPASS', temp_dir, create=True),
+            ):
+                self.assertEqual(_model_path(), str(model_path))
+
+    def test_missing_model_has_an_explicit_error(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            with (
+                patch.object(sys, 'frozen', True, create=True),
+                patch.object(sys, '_MEIPASS', temp_dir, create=True),
+            ):
+                with self.assertRaisesRegex(FileNotFoundError, 'yolo11n.pt'):
+                    _model_path()
+
     @patch('detection.processor.cv2.CascadeClassifier')
     @patch('detection.processor.YOLO')
     def test_warms_model_during_processor_initialization(

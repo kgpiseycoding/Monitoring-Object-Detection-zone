@@ -2,6 +2,7 @@ import logging
 import os
 import sys
 import threading
+from pathlib import Path
 
 import cv2
 import numpy as np
@@ -29,6 +30,17 @@ def _select_inference_device():
 _DETECTION_DEVICE = _select_inference_device()
 
 
+def _model_path():
+    if getattr(sys, 'frozen', False):
+        model_directory = Path(sys._MEIPASS) / 'python_backend'
+    else:
+        model_directory = Path(__file__).resolve().parents[1]
+    model_path = model_directory / 'yolo11n.pt'
+    if not model_path.is_file():
+        raise FileNotFoundError(f'YOLO model file is missing: {model_path}')
+    return str(model_path)
+
+
 class _CameraCapture:
     def __init__(self, source, capture):
         self.source = source
@@ -48,7 +60,7 @@ class _CameraCapture:
 
 class DetectionProcessor:
     def __init__(self):
-        self.model = YOLO('yolo11n.pt')
+        self.model = YOLO(_model_path())
         self.model.predict(
             source=np.zeros((720, 1280, 3), dtype=np.uint8),
             conf=0.25,

@@ -1,21 +1,19 @@
+import logging
 import os
 import subprocess
 import sys
 import time
 import urllib.error
 import urllib.request
+from logging.handlers import RotatingFileHandler
 from pathlib import Path
 from urllib.parse import urlsplit
-
-from PySide6.QtCore import QSettings
-from PySide6.QtWidgets import QApplication, QMessageBox
-
-from .window import MainWindow
 
 
 ROOT_DIR = Path(__file__).resolve().parents[1]
 BACKEND_DIR = ROOT_DIR / 'python_backend'
 LOCAL_API_URL = 'http://127.0.0.1:8000'
+logger = logging.getLogger(__name__)
 
 
 def _data_directory():
@@ -36,6 +34,60 @@ def _is_api_ready(url):
         return False
 
 
+def _configure_logging(data_dir, log_name):
+    log_path = data_dir / log_name
+    handler = RotatingFileHandler(
+        log_path,
+        maxBytes=2 * 1024 * 1024,
+        backupCount=3,
+        encoding='utf-8',
+    )
+    logging.basicConfig(
+        level=logging.INFO,
+        format='%(asctime)s %(levelname)s %(name)s: %(message)s',
+        handlers=[handler],
+        force=True,
+    )
+
+
+def _log_uncaught_exception(exception_type, exception, traceback):
+    logger.critical(
+        'Uncaught application exception',
+        exc_info=(exception_type, exception, traceback),
+    )
+    if sys.stderr is not None:
+        sys.__excepthook__(exception_type, exception, traceback)
+
+
+def _backend_command():
+    if getattr(sys, 'frozen', False):
+        return [sys.executable, '--backend']
+    return [sys.executable, '-m', 'python_desktop', '--backend']
+
+
+def _run_backend(data_dir):
+    data_dir.mkdir(parents=True, exist_ok=True)
+    os.environ['LIVE_MONITORING_DATA_DIR'] = str(data_dir)
+    os.environ['YOLO_CONFIG_DIR'] = str(data_dir / 'ultralytics')
+    _configure_logging(data_dir, 'backend.log')
+    try:
+        if not getattr(sys, 'frozen', False):
+            sys.path.insert(0, str(BACKEND_DIR))
+        import uvicorn
+        import main as backend_main
+
+        uvicorn.run(
+            backend_main.app,
+            host='127.0.0.1',
+            port=8000,
+            log_config=None,
+        )
+    except Exception:
+        logger.exception('Local API process failed')
+        raise
+    return 0
+
+
 def _start_local_api(api_url, data_dir):
     parts = urlsplit(api_url)
     if (
@@ -47,7 +99,7 @@ def _start_local_api(api_url, data_dir):
         return None, None
     if _is_api_ready(api_url):
         return None, None
-    if not BACKEND_DIR.is_dir():
+    if not getattr(sys, 'frozen', False) and not BACKEND_DIR.is_dir():
         raise RuntimeError(f'Backend folder is missing: {BACKEND_DIR}')
 
     data_dir.mkdir(parents=True, exist_ok=True)
@@ -55,23 +107,14 @@ def _start_local_api(api_url, data_dir):
     environment = os.environ.copy()
     environment['LIVE_MONITORING_DATA_DIR'] = str(data_dir)
     environment['YOLO_CONFIG_DIR'] = str(data_dir / 'ultralytics')
-    with log_path.open('a', encoding='utf-8') as log:
-        process = subprocess.Popen(
-            [
-                sys.executable,
-                '-m',
-                'uvicorn',
-                'main:app',
-                '--host',
-                '127.0.0.1',
-                '--port',
-                '8000',
-            ],
-            cwd=BACKEND_DIR,
-            env=environment,
-            stdout=log,
-            stderr=subprocess.STDOUT,
-        )
+    process = subprocess.Popen(
+        _backend_command(),
+        cwd=None if getattr(sys, 'frozen', False) else BACKEND_DIR,
+        env=environment,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0),
+    )
     for _ in range(300):
         if _is_api_ready(api_url):
             return process, log_path
@@ -96,8 +139,18 @@ def _start_local_api(api_url, data_dir):
 def main():
     data_dir = _data_directory()
     data_dir.mkdir(parents=True, exist_ok=True)
+    if '--backend' in sys.argv[1:]:
+        return _run_backend(data_dir)
+
+    _configure_logging(data_dir, 'desktop.log')
+    sys.excepthook = _log_uncaught_exception
     os.environ.setdefault('LIVE_MONITORING_DATA_DIR', str(data_dir))
     os.environ.setdefault('YOLO_CONFIG_DIR', str(data_dir / 'ultralytics'))
+
+    from PySide6.QtCore import QSettings
+    from PySide6.QtWidgets import QApplication, QMessageBox
+
+    from .window import MainWindow
 
     app = QApplication(sys.argv)
     app.setApplicationName('Live Monitoring')
@@ -111,7 +164,12 @@ def main():
         window.showMaximized()
         return app.exec()
     except Exception as error:
-        QMessageBox.critical(None, 'Live Monitoring could not start', str(error))
+        logger.exception('Desktop application failed to start')
+        QMessageBox.critical(
+            None,
+            'Live Monitoring could not start',
+            f'{error}\n\nLog file: {data_dir / "desktop.log"}',
+        )
         return 1
     finally:
         if api_process is not None and api_process.poll() is None:
