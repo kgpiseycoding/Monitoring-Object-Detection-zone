@@ -90,6 +90,39 @@ class DetectionProcessor:
         frame = getattr(self, '_processed_raw_frames', {}).get(camera_id)
         return frame.copy() if frame is not None else None
 
+    @staticmethod
+    def _person_for_face(face_bbox, detections):
+        x1, y1, x2, y2 = face_bbox
+        center_x = (x1 + x2) / 2
+        center_y = (y1 + y2) / 2
+        matching_people = []
+        for detection in detections:
+            if detection.get('object_name') != 'person':
+                continue
+            person_bbox = detection.get('bbox')
+            if (
+                person_bbox
+                and len(person_bbox) == 4
+                and person_bbox[0] <= center_x <= person_bbox[2]
+                and person_bbox[1] <= center_y <= person_bbox[3]
+            ):
+                area = (
+                    (person_bbox[2] - person_bbox[0])
+                    * (person_bbox[3] - person_bbox[1])
+                )
+                matching_people.append((area, detection))
+        if not matching_people:
+            return None
+        return min(matching_people, key=lambda match: match[0])[1]
+
+    @staticmethod
+    def _person_zone_center(person_bbox, frame_width, frame_height):
+        x1, _y1, x2, y2 = person_bbox
+        return [
+            min(1.0, max(0.0, (x1 + x2) / (2 * frame_width))),
+            min(1.0, max(0.0, y2 / frame_height)),
+        ]
+
     def detect(self, camera_id: int, source_url: str):
         detections, _ = self.process(camera_id, source_url)
         return detections
@@ -143,6 +176,12 @@ class DetectionProcessor:
                     ],
                     'tracking_id': None,
                 }
+                if detection['object_name'] == 'person':
+                    detection['center_normalized'] = self._person_zone_center(
+                        detection['bbox'],
+                        frame_width,
+                        frame_height,
+                    )
                 if any(
                     zone.get('enabled', True)
                     and zone.get('telegram_enabled', False)
@@ -229,6 +268,17 @@ class DetectionProcessor:
                     ],
                     'tracking_id': None,
                 }
+                person = self._person_for_face(
+                    detection['bbox'],
+                    detections,
+                )
+                if person is None:
+                    continue
+                detection['center_normalized'] = self._person_zone_center(
+                    person['bbox'],
+                    frame_width,
+                    frame_height,
+                )
                 if any(
                     zone.get('enabled', True)
                     and zone.get('telegram_enabled', False)

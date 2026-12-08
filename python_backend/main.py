@@ -1,6 +1,5 @@
 import asyncio
 import base64
-from datetime import datetime
 import logging
 import os
 from pathlib import Path
@@ -53,12 +52,11 @@ processor.set_frame_callback(zone_visit_manager.record_camera_frame)
 zone_manager = ZoneManager()
 telegram_notifier = TelegramNotifier()
 connected_clients = {'monitoring': set(), 'events': set()}
-last_event_at = {}
 telegram_photo_queue = TelegramMediaQueue()
 telegram_workers = []
 logger = logging.getLogger(__name__)
-EVENT_COOLDOWN_SECONDS = 2
 TELEGRAM_SEND_INTERVAL_SECONDS = 1
+DETECTION_LOOP_INTERVAL_SECONDS = 0.2
 
 
 @app.on_event('startup')
@@ -143,6 +141,7 @@ def enqueue_telegram_media(media_items):
 
 async def background_detection_loop():
     while True:
+        loop_started_at = time.monotonic()
         try:
             cameras = camera_manager.list_cameras()
             settings = app_settings.get()
@@ -230,45 +229,15 @@ async def background_detection_loop():
                 )
                 await publish_events(events)
                 enqueue_telegram_media(media)
-
-                if not camera_zones:
-                    now = time.monotonic()
-                    for item in tracked:
-                        event_key = (
-                            camera['id'],
-                            None,
-                            item['object_name'],
-                        )
-                        if (
-                            now - last_event_at.get(event_key, 0)
-                            < EVENT_COOLDOWN_SECONDS
-                        ):
-                            continue
-                        last_event_at[event_key] = now
-                        payload = {
-                            'camera_id': camera['id'],
-                            'zone_id': None,
-                            'camera_name': camera['name'],
-                            'zone_name': 'Outside zones',
-                            'object_name': item['object_name'],
-                            'tracking_id': item['track_id'],
-                            'confidence': item.get('confidence') or 0.0,
-                            'event_type': 'ENTER',
-                            'timestamp': datetime.utcnow().isoformat(),
-                            'snapshot_path': None,
-                            'video_path': None,
-                        }
-                        saved_event = event_store.add_event(
-                            payload,
-                            snapshot_bytes=frame,
-                        )
-                        payload.update(saved_event)
-                        payload['camera_name'] = camera['name']
-                        payload['zone_name'] = 'Outside zones'
-                        await publish_event(payload)
         except Exception:
             logger.exception('Detection loop iteration failed')
-        await asyncio.sleep(0.01 if connected_camera_ids else 0.1)
+        await asyncio.sleep(
+            max(
+                0.0,
+                DETECTION_LOOP_INTERVAL_SECONDS
+                - (time.monotonic() - loop_started_at),
+            )
+        )
 
 
 @app.on_event('shutdown')

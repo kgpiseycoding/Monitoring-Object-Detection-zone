@@ -99,7 +99,7 @@ def init_db():
         )
         conn.execute(
             'INSERT INTO zones (camera_id, name, zone_type, coordinates, color, enabled, selected_categories, alert_enabled) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
-            (1, 'Restricted Entry', 'rectangle', json.dumps([0.1, 0.1, 0.8, 0.8]), '#EF4444', 1, json.dumps(['person', 'car']), 1),
+            (1, 'Restricted Entry', 'rectangle', json.dumps([0.1, 0.1, 0.8, 0.8]), '#EF4444', 1, json.dumps([]), 1),
         )
     conn.commit()
     conn.close()

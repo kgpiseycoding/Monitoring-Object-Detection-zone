@@ -158,7 +158,11 @@ class MainWindow(QMainWindow):
             data = self.api.load_dashboard()
             self.cameras = data['cameras']
             self.zones = data['zones']
-            self.events = data['events']
+            self.events = sorted(
+                data['events'],
+                key=lambda event: event.get('timestamp') or '',
+                reverse=True,
+            )
             self.stats = data['statistics']
             self.app_settings = data['settings']
             self.dashboard_page.set_data(self.stats, self.events)
@@ -206,10 +210,17 @@ class MainWindow(QMainWindow):
     def _on_event_message(self, payload):
         if not payload.get('id'):
             return
-        self.events = [
-            payload,
-            *[event for event in self.events if event.get('id') != payload['id']],
-        ][:500]
+        self.events = sorted(
+            [
+                payload,
+                *[
+                    event for event in self.events
+                    if event.get('id') != payload['id']
+                ],
+            ][:500],
+            key=lambda event: event.get('timestamp') or '',
+            reverse=True,
+        )
         self.live_page.set_events(self.events)
         self.dashboard_page.set_data(self.stats, self.events)
         self.events_page.set_events(self.events)

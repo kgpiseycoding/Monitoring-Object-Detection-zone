@@ -106,10 +106,17 @@ class ZoneVisitManagerTests(unittest.TestCase):
         )
         self.assertLess(entry_snapshot.shape[1], self.frame.shape[1])
 
-        exits, exit_media = self.manager.process_frame(
+        first_outside, _ = self.manager.process_frame(
             1, 'Front', [self.zone],
             [self.person(12, (0.9, 0.5))],
             self.frame, now=2,
+        )
+        self.assertEqual(first_outside, [])
+
+        exits, exit_media = self.manager.process_frame(
+            1, 'Front', [self.zone],
+            [self.person(12, (0.9, 0.5))],
+            self.frame, now=2.6,
         )
 
         self.assertEqual(
@@ -127,6 +134,124 @@ class ZoneVisitManagerTests(unittest.TestCase):
         )
         self.assertLess(exit_snapshot.shape[1], self.frame.shape[1])
         self.assertEqual(self.writers[0].frames[0].shape, self.frame.shape)
+
+    def test_catch_all_zone_captures_cat_only_while_inside(self):
+        zone = {**self.zone, 'selected_categories': []}
+        cat = {
+            **self.person(21, (0.9, 0.5)),
+            'object_name': 'cat',
+        }
+
+        outside_events, outside_media = self.manager.process_frame(
+            1, 'Front', [zone], [cat], self.frame, now=1,
+        )
+        self.assertEqual(outside_events, [])
+        self.assertEqual(outside_media, [])
+
+        cat['center_normalized'] = (0.5, 0.5)
+        inside_events, inside_media = self.manager.process_frame(
+            1, 'Front', [zone], [cat], self.frame, now=2,
+        )
+        self.assertEqual(
+            [(event['object_name'], event['event_type']) for event in inside_events],
+            [('cat', 'ENTER')],
+        )
+        self.assertEqual([item['type'] for item in inside_media], ['photo'])
+
+    def test_overlapping_same_class_tracks_share_one_zone_visit(self):
+        zone = {**self.zone, 'selected_categories': []}
+        detections = [
+            {
+                **self.person(21, (0.5, 0.5), bbox=[10, 5, 50, 35]),
+                'object_name': 'motorcycle',
+            },
+            {
+                **self.person(22, (0.5, 0.5), bbox=[12, 7, 48, 33]),
+                'object_name': 'motorcycle',
+            },
+        ]
+
+        first_events, _ = self.manager.process_frame(
+            1, 'Front', [zone], detections, self.frame, now=1,
+        )
+        next_events, _ = self.manager.process_frame(
+            1,
+            'Front',
+            [zone],
+            [
+                {
+                    **self.person(23, (0.5, 0.5), bbox=[11, 6, 49, 34]),
+                    'object_name': 'motorcycle',
+                },
+            ],
+            self.frame,
+            now=1.2,
+        )
+
+        self.assertEqual(
+            [event['event_type'] for event in first_events],
+            ['ENTER'],
+        )
+        self.assertEqual(next_events, [])
+        self.assertEqual(len(self.manager._active), 1)
+
+    def test_distant_same_class_tracks_remain_separate_visits(self):
+        zone = {**self.zone, 'selected_categories': []}
+        events, _ = self.manager.process_frame(
+            1,
+            'Front',
+            [zone],
+            [
+                {
+                    **self.person(21, (0.3, 0.3), bbox=[10, 5, 20, 15]),
+                    'object_name': 'motorcycle',
+                },
+                {
+                    **self.person(22, (0.7, 0.7), bbox=[40, 20, 50, 30]),
+                    'object_name': 'motorcycle',
+                },
+            ],
+            self.frame,
+            now=1,
+        )
+
+        self.assertEqual(
+            [event['event_type'] for event in events],
+            ['ENTER', 'ENTER'],
+        )
+        self.assertEqual(len(self.manager._active), 2)
+
+    def test_brief_boundary_jitter_does_not_close_a_visit(self):
+        self.manager.process_frame(
+            1, 'Front', [self.zone],
+            [self.person(12, (0.5, 0.5))],
+            self.frame, now=1,
+        )
+
+        outside_events, _ = self.manager.process_frame(
+            1, 'Front', [self.zone],
+            [self.person(12, (0.9, 0.5))],
+            self.frame, now=2,
+        )
+        returned_events, _ = self.manager.process_frame(
+            1, 'Front', [self.zone],
+            [self.person(12, (0.5, 0.5))],
+            self.frame, now=2.2,
+        )
+        self.assertEqual(outside_events, [])
+        self.assertEqual(returned_events, [])
+
+        self.manager.process_frame(
+            1, 'Front', [self.zone],
+            [self.person(12, (0.9, 0.5))],
+            self.frame, now=3,
+        )
+        exits, _ = self.manager.process_frame(
+            1, 'Front', [self.zone],
+            [self.person(12, (0.9, 0.5))],
+            self.frame, now=3.6,
+        )
+        self.assertIn('EXIT', [event['event_type'] for event in exits])
 
     def test_waits_five_seconds_before_exiting_a_temporarily_missing_track(self):
         self.manager.process_frame(
@@ -240,7 +365,7 @@ class ZoneVisitManagerTests(unittest.TestCase):
 
         outside_frame = self.frame.copy()
         outside_frame[10:30, 48:58] = [255, 0, 0]
-        events, _ = self.manager.process_frame(
+        before_exit, _ = self.manager.process_frame(
             1,
             'Front',
             [self.zone],
@@ -255,6 +380,26 @@ class ZoneVisitManagerTests(unittest.TestCase):
             now=2,
             snapshot_frame=outside_frame,
         )
+        self.assertFalse(any(
+            event['event_type'] == 'EXIT'
+            for event in before_exit
+        ))
+
+        events, _ = self.manager.process_frame(
+            1,
+            'Front',
+            [self.zone],
+            [
+                self.person(
+                    12,
+                    (0.9, 0.5),
+                    bbox=[48, 10, 58, 30],
+                ),
+            ],
+            outside_frame,
+            now=2.6,
+            snapshot_frame=outside_frame,
+        )
 
         exit_event = next(
             event for event in events if event['event_type'] == 'EXIT'
@@ -262,6 +407,45 @@ class ZoneVisitManagerTests(unittest.TestCase):
         self.assertEqual(
             self.event_store.snapshots[exit_event['id']],
             entry_snapshot,
+        )
+
+    def test_returning_inside_resets_the_outside_exit_grace(self):
+        self.manager.process_frame(
+            1, 'Front', [self.zone],
+            [self.person(12, (0.5, 0.5))],
+            self.frame, now=1,
+        )
+        self.manager.process_frame(
+            1, 'Front', [self.zone],
+            [self.person(12, (0.9, 0.5))],
+            self.frame, now=2,
+        )
+        self.manager.process_frame(
+            1, 'Front', [self.zone],
+            [self.person(12, (0.5, 0.5))],
+            self.frame, now=2.3,
+        )
+        self.manager.process_frame(
+            1, 'Front', [self.zone],
+            [self.person(12, (0.9, 0.5))],
+            self.frame, now=2.4,
+        )
+
+        before_grace, _ = self.manager.process_frame(
+            1, 'Front', [self.zone],
+            [self.person(12, (0.9, 0.5))],
+            self.frame, now=2.8,
+        )
+        after_grace, _ = self.manager.process_frame(
+            1, 'Front', [self.zone],
+            [self.person(12, (0.9, 0.5))],
+            self.frame, now=3,
+        )
+
+        self.assertEqual(before_grace, [])
+        self.assertIn(
+            'EXIT',
+            [event['event_type'] for event in after_grace],
         )
 
     def test_records_camera_frames_until_the_subject_leaves_the_zone(self):
@@ -292,7 +476,19 @@ class ZoneVisitManagerTests(unittest.TestCase):
         )
         self.manager.record_camera_frame(1, self.frame)
 
-        self.assertEqual(len(self.writers[0].frames), 21)
+        self.assertEqual(len(self.writers[0].frames), 22)
+        self.manager.process_frame(
+            1,
+            'Front',
+            [self.zone],
+            [self.person(12, (0.9, 0.5))],
+            self.frame,
+            now=2.6,
+            frames_per_second=20,
+        )
+        self.manager.record_camera_frame(1, self.frame)
+
+        self.assertEqual(len(self.writers[0].frames), 22)
 
     def test_recorded_frames_highlight_only_subjects_inside_the_zone(self):
         frame = self.frame.copy()
@@ -383,7 +579,7 @@ class ZoneVisitManagerTests(unittest.TestCase):
             [self.zone],
             [
                 self.person(12, (0.5, 0.5)),
-                self.person(13, (0.6, 0.6)),
+                self.person(13, (0.6, 0.6), bbox=[32, 12, 52, 32]),
             ],
             self.frame,
             now=2,
@@ -400,21 +596,38 @@ class ZoneVisitManagerTests(unittest.TestCase):
             [self.zone],
             [
                 self.person(12, (0.9, 0.5)),
-                self.person(13, (0.6, 0.6)),
+                self.person(13, (0.6, 0.6), bbox=[32, 12, 52, 32]),
             ],
             self.frame,
             now=3,
         )
-        self.assertEqual([event['event_type'] for event in first_exit], ['EXIT'])
+        self.assertEqual(first_exit, [])
         self.assertEqual(first_exit_media, [])
+
+        interim_events, interim_media = self.manager.process_frame(
+            1,
+            'Front',
+            [self.zone],
+            [
+                self.person(12, (0.9, 0.5)),
+                self.person(13, (0.9, 0.5), bbox=[32, 12, 52, 32]),
+            ],
+            self.frame,
+            now=4,
+        )
+        self.assertEqual(
+            [event['event_type'] for event in interim_events],
+            ['EXIT'],
+        )
+        self.assertEqual(interim_media, [])
 
         final_events, final_media = self.manager.process_frame(
             1,
             'Front',
             [self.zone],
-            [self.person(13, (0.9, 0.5))],
+            [self.person(13, (0.9, 0.5), bbox=[32, 12, 52, 32])],
             self.frame,
-            now=4,
+            now=4.6,
         )
 
         self.assertEqual(

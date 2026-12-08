@@ -12,6 +12,9 @@ from zones.geometry import detection_is_in_zone
 
 logger = logging.getLogger(__name__)
 
+_DUPLICATE_TRACK_GRACE_SECONDS = 1.0
+_DUPLICATE_BOX_OVERLAP_THRESHOLD = 0.65
+
 
 class ZoneVisitManager:
     def __init__(
@@ -19,12 +22,14 @@ class ZoneVisitManager:
         event_store=None,
         video_dir=None,
         lost_detection_grace=5.0,
+        zone_exit_grace=0.5,
         writer_factory=None,
         frames_per_second=10.0,
     ):
         self.event_store = event_store or EventStore()
         self.video_dir = Path(video_dir or VIDEO_DIR)
         self.lost_detection_grace = lost_detection_grace
+        self.zone_exit_grace = zone_exit_grace
         self.writer_factory = writer_factory or self._create_writer
         self.frames_per_second = frames_per_second
         self._active = {}
@@ -70,6 +75,7 @@ class ZoneVisitManager:
             for visit_key, visit in self._active.items():
                 if visit_key[0] == camera_id:
                     visit['last_seen'] = current_time
+                    visit.pop('outside_since', None)
             return [], []
         if snapshot_frame is None:
             snapshot_frame = frame
@@ -79,12 +85,7 @@ class ZoneVisitManager:
             if zone.get('enabled', True)
         }
         inside_visits = set()
-        detections_by_track = {
-            detection['track_id']: detection
-            for detection in detections
-            if detection.get('track_id') is not None
-        }
-        observed_tracks = set(detections_by_track)
+        observed_visit_keys = set()
         events = []
         media = []
         recording_subjects = {}
@@ -100,20 +101,31 @@ class ZoneVisitManager:
                     and detection['object_name'] not in selected_categories
                 ):
                     continue
+                visit_key = (camera_id, zone['id'], track_id)
+                visit = self._active.get(visit_key)
+                if visit is None:
+                    visit_key = self._find_matching_visit(
+                        camera_id,
+                        zone['id'],
+                        detection,
+                        current_time,
+                    ) or visit_key
+                    visit = self._active.get(visit_key)
+                if visit is not None:
+                    observed_visit_keys.add(visit_key)
                 if not detection_is_in_zone(detection, zone):
                     continue
 
-                visit_key = (camera_id, zone['id'], track_id)
                 zone_key = (camera_id, zone['id'])
-                recording_subjects.setdefault(zone_key, {})[track_id] = {
+                recording_subjects.setdefault(zone_key, {})[visit_key[2]] = {
                     'bbox': detection.get('bbox'),
                     'object_name': detection['object_name'],
                     'confidence': detection.get('confidence'),
                 }
                 inside_visits.add(visit_key)
-                visit = self._active.get(visit_key)
                 if visit is not None:
                     visit['last_seen'] = current_time
+                    visit.pop('outside_since', None)
                     visit['bbox'] = detection.get('bbox')
                     visit['last_snapshot'] = self._encode_subject_snapshot(
                         snapshot_frame,
@@ -191,8 +203,11 @@ class ZoneVisitManager:
 
             if visit_key in inside_visits:
                 continue
-            if visit_key[2] in observed_tracks:
-                should_exit = True
+            if visit_key in observed_visit_keys:
+                outside_since = visit.setdefault('outside_since', current_time)
+                should_exit = (
+                    current_time - outside_since >= self.zone_exit_grace
+                )
             else:
                 should_exit = (
                     current_time - visit['last_seen']
@@ -219,6 +234,61 @@ class ZoneVisitManager:
         for event in events:
             unique_events[event['id']] = event
         return list(unique_events.values()), media
+
+    def _find_matching_visit(
+        self,
+        camera_id,
+        zone_id,
+        detection,
+        current_time,
+    ):
+        matches = []
+        for visit_key, visit in self._active.items():
+            if (
+                visit_key[0] != camera_id
+                or visit_key[1] != zone_id
+                or visit['object_name'] != detection['object_name']
+                or current_time - visit['last_seen']
+                > _DUPLICATE_TRACK_GRACE_SECONDS
+            ):
+                continue
+            overlap = self._overlap_of_smaller_box(
+                visit.get('bbox'),
+                detection.get('bbox'),
+            )
+            if overlap >= _DUPLICATE_BOX_OVERLAP_THRESHOLD:
+                matches.append((overlap, visit_key))
+        return max(matches, default=(None, None))[1]
+
+    @staticmethod
+    def _overlap_of_smaller_box(first, second):
+        if not first or not second or len(first) != 4 or len(second) != 4:
+            return 0.0
+        try:
+            first_left, first_top, first_right, first_bottom = map(float, first)
+            second_left, second_top, second_right, second_bottom = map(float, second)
+        except (TypeError, ValueError):
+            return 0.0
+        first_area = max(0.0, first_right - first_left) * max(
+            0.0,
+            first_bottom - first_top,
+        )
+        second_area = max(0.0, second_right - second_left) * max(
+            0.0,
+            second_bottom - second_top,
+        )
+        smaller_area = min(first_area, second_area)
+        if smaller_area == 0:
+            return 0.0
+        intersection_width = max(
+            0.0,
+            min(first_right, second_right) - max(first_left, second_left),
+        )
+        intersection_height = max(
+            0.0,
+            min(first_bottom, second_bottom) - max(first_top, second_top),
+        )
+        return intersection_width * intersection_height / smaller_area
 
     def close_camera(self, camera_id):
         with self._recording_lock:
