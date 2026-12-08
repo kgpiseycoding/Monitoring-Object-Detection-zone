@@ -1,6 +1,8 @@
+import logging
 import os
 import sys
 import threading
+from pathlib import Path
 
 import cv2
 import numpy as np
@@ -13,6 +15,7 @@ from zones.geometry import detection_is_in_zone
 _FACE_DETECTION_MAX_DIMENSION = 960
 _FACE_DETECTION_MIN_SIZE = 32
 _DETECTION_IMAGE_SIZE = 512
+logger = logging.getLogger(__name__)
 
 
 def _select_inference_device():
@@ -27,11 +30,29 @@ def _select_inference_device():
 _DETECTION_DEVICE = _select_inference_device()
 
 
+def _model_path():
+    if getattr(sys, 'frozen', False):
+        model_directory = Path(sys._MEIPASS) / 'python_backend'
+    else:
+        model_directory = Path(__file__).resolve().parents[1]
+    model_path = model_directory / 'yolo11n.pt'
+    if not model_path.is_file():
+        raise FileNotFoundError(f'YOLO model file is missing: {model_path}')
+    return str(model_path)
+
+
 class _CameraCapture:
     def __init__(self, source, capture):
         self.source = source
         self.capture = capture
         self.latest_frame = None
+        try:
+            reported_fps = float(capture.get(cv2.CAP_PROP_FPS))
+        except (TypeError, ValueError, cv2.error):
+            reported_fps = 0.0
+        self.frames_per_second = (
+            reported_fps if 1 <= reported_fps <= 120 else 10.0
+        )
         self.stop_event = threading.Event()
         self.frame_ready = threading.Event()
         self.thread = None
@@ -39,7 +60,7 @@ class _CameraCapture:
 
 class DetectionProcessor:
     def __init__(self):
-        self.model = YOLO('yolo11n.pt')
+        self.model = YOLO(_model_path())
         self.model.predict(
             source=np.zeros((720, 1280, 3), dtype=np.uint8),
             conf=0.25,
@@ -64,8 +85,55 @@ class DetectionProcessor:
                 f'Unable to load face detector: {profile_cascade_path}'
             )
         self._captures = {}
+        self._processed_raw_frames = {}
         self._capture_lock = threading.Lock()
         self._inference_lock = threading.Lock()
+        self._frame_callback = None
+
+    def set_frame_callback(self, callback):
+        self._frame_callback = callback
+
+    def frame_rate(self, camera_id):
+        with self._capture_lock:
+            entry = self._captures.get(camera_id)
+            return entry.frames_per_second if entry is not None else 10.0
+
+    def raw_frame_for_last_detection(self, camera_id):
+        frame = getattr(self, '_processed_raw_frames', {}).get(camera_id)
+        return frame.copy() if frame is not None else None
+
+    @staticmethod
+    def _person_for_face(face_bbox, detections):
+        x1, y1, x2, y2 = face_bbox
+        center_x = (x1 + x2) / 2
+        center_y = (y1 + y2) / 2
+        matching_people = []
+        for detection in detections:
+            if detection.get('object_name') != 'person':
+                continue
+            person_bbox = detection.get('bbox')
+            if (
+                person_bbox
+                and len(person_bbox) == 4
+                and person_bbox[0] <= center_x <= person_bbox[2]
+                and person_bbox[1] <= center_y <= person_bbox[3]
+            ):
+                area = (
+                    (person_bbox[2] - person_bbox[0])
+                    * (person_bbox[3] - person_bbox[1])
+                )
+                matching_people.append((area, detection))
+        if not matching_people:
+            return None
+        return min(matching_people, key=lambda match: match[0])[1]
+
+    @staticmethod
+    def _person_zone_center(person_bbox, frame_width, frame_height):
+        x1, _y1, x2, y2 = person_bbox
+        return [
+            min(1.0, max(0.0, (x1 + x2) / (2 * frame_width))),
+            min(1.0, max(0.0, y2 / frame_height)),
+        ]
 
     def detect(self, camera_id: int, source_url: str):
         detections, _ = self.process(camera_id, source_url)
@@ -80,8 +148,12 @@ class DetectionProcessor:
     ):
         frame = self._read_frame(camera_id, source_url)
         if frame is None:
+            getattr(self, '_processed_raw_frames', {}).pop(camera_id, None)
             return [], None
 
+        raw_frames = getattr(self, '_processed_raw_frames', None)
+        if raw_frames is not None:
+            raw_frames[camera_id] = frame.copy()
         frame_height, frame_width = frame.shape[:2]
         with self._inference_lock:
             results = self.model.predict(
@@ -116,6 +188,12 @@ class DetectionProcessor:
                     ],
                     'tracking_id': None,
                 }
+                if detection['object_name'] == 'person':
+                    detection['center_normalized'] = self._person_zone_center(
+                        detection['bbox'],
+                        frame_width,
+                        frame_height,
+                    )
                 if any(
                     zone.get('enabled', True)
                     and zone.get('telegram_enabled', False)
@@ -202,6 +280,17 @@ class DetectionProcessor:
                     ],
                     'tracking_id': None,
                 }
+                person = self._person_for_face(
+                    detection['bbox'],
+                    detections,
+                )
+                if person is None:
+                    continue
+                detection['center_normalized'] = self._person_zone_center(
+                    person['bbox'],
+                    frame_width,
+                    frame_height,
+                )
                 if any(
                     zone.get('enabled', True)
                     and zone.get('telegram_enabled', False)
@@ -294,7 +383,6 @@ class DetectionProcessor:
             if entry is None or entry.source != source:
                 if entry is not None:
                     entry.stop_event.set()
-                    entry.capture.release()
                 if isinstance(source, int):
                     if sys.platform == 'win32':
                         capture = cv2.VideoCapture(source, cv2.CAP_DSHOW)
@@ -340,30 +428,44 @@ class DetectionProcessor:
             if not entry.thread.is_alive():
                 self._captures.pop(camera_id, None)
                 entry.stop_event.set()
-                entry.capture.release()
                 return None
             frame = entry.latest_frame
         return frame.copy() if frame is not None else None
 
     def _capture_frames(self, camera_id: int, entry: _CameraCapture):
-        while not entry.stop_event.is_set():
-            ok, frame = entry.capture.read()
-            with self._capture_lock:
-                if self._captures.get(camera_id) is not entry:
-                    return
-                if not ok:
-                    entry.latest_frame = None
+        try:
+            while not entry.stop_event.is_set():
+                ok, frame = entry.capture.read()
+                with self._capture_lock:
+                    if entry.stop_event.is_set():
+                        return
+                    if self._captures.get(camera_id) is not entry:
+                        return
+                    if not ok:
+                        entry.latest_frame = None
+                        entry.frame_ready.set()
+                        self._captures.pop(camera_id, None)
+                        return
+                    entry.latest_frame = frame
                     entry.frame_ready.set()
-                    return
-                entry.latest_frame = frame
-                entry.frame_ready.set()
+                callback = getattr(self, '_frame_callback', None)
+                if callback is not None:
+                    try:
+                        callback(camera_id, frame)
+                    except Exception:
+                        logger.exception(
+                            'Could not record a captured frame for camera %s.',
+                            camera_id,
+                        )
+        finally:
+            entry.capture.release()
 
     def release(self, camera_id: int):
         with self._capture_lock:
             entry = self._captures.pop(camera_id, None)
+            getattr(self, '_processed_raw_frames', {}).pop(camera_id, None)
             if entry is not None:
                 entry.stop_event.set()
-                entry.capture.release()
         if (
             entry is not None
             and entry.thread is not None
@@ -375,9 +477,9 @@ class DetectionProcessor:
         with self._capture_lock:
             entries = list(self._captures.values())
             self._captures.clear()
+            getattr(self, '_processed_raw_frames', {}).clear()
             for entry in entries:
                 entry.stop_event.set()
-                entry.capture.release()
         for entry in entries:
             if (
                 entry.thread is not None

@@ -5,24 +5,43 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 from notifications.telegram import (
-    TelegramPhotoQueue,
+    TelegramMediaQueue,
     TelegramNotifier,
 )
 
 
 class TelegramPhotoQueueTests(unittest.TestCase):
     def test_queues_every_photo_in_fifo_order(self):
-        queue = TelegramPhotoQueue()
+        queue = TelegramMediaQueue()
         queue.put_photo_nowait(b'first-photo', 'first')
         queue.put_photo_nowait(b'second-photo', 'second')
         queue.put_photo_nowait(b'third-photo', 'third')
 
         self.assertEqual(queue.qsize(), 3)
-        self.assertEqual(queue.get_nowait(), (b'first-photo', 'first'))
-        self.assertEqual(queue.get_nowait(), (b'second-photo', 'second'))
-        self.assertEqual(queue.get_nowait(), (b'third-photo', 'third'))
+        self.assertEqual(
+            queue.get_nowait(),
+            ('photo', b'first-photo', 'first'),
+        )
+        self.assertEqual(
+            queue.get_nowait(),
+            ('photo', b'second-photo', 'second'),
+        )
+        self.assertEqual(
+            queue.get_nowait(),
+            ('photo', b'third-photo', 'third'),
+        )
         for _ in range(3):
             queue.task_done()
+
+    def test_queues_completed_videos(self):
+        queue = TelegramMediaQueue()
+        queue.put_video_nowait('/tmp/visit.mp4', 'Person exited')
+
+        self.assertEqual(
+            queue.get_nowait(),
+            ('video', '/tmp/visit.mp4', 'Person exited'),
+        )
+        queue.task_done()
 
 
 class TelegramNotifierTests(unittest.TestCase):
@@ -52,6 +71,37 @@ class TelegramNotifierTests(unittest.TestCase):
         self.assertEqual(
             post.call_args.kwargs['files']['photo'],
             ('detection.jpg', b'jpeg-bytes', 'image/jpeg'),
+        )
+
+    @patch.dict(
+        os.environ,
+        {'TELEGRAM_BOT_TOKEN': 'test-token', 'TELEGRAM_CHAT_ID': '12345'},
+        clear=True,
+    )
+    @patch('notifications.telegram.httpx.post')
+    def test_sends_video_clip_to_configured_chat(self, post):
+        response = Mock(is_success=True)
+        response.json.return_value = {'ok': True}
+        post.return_value = response
+        notifier = TelegramNotifier()
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path = Path(temp_dir) / 'visit.mp4'
+            path.write_bytes(b'mp4-bytes')
+
+            self.assertTrue(notifier.send_video(path, 'Person exited'))
+
+        self.assertEqual(
+            post.call_args.args,
+            ('https://api.telegram.org/bottest-token/sendVideo',),
+        )
+        self.assertEqual(
+            post.call_args.kwargs['files']['video'][0::2],
+            ('visit.mp4', 'video/mp4'),
+        )
+        self.assertEqual(
+            post.call_args.kwargs['data'],
+            {'chat_id': '12345', 'caption': 'Person exited'},
         )
 
     @patch.dict(

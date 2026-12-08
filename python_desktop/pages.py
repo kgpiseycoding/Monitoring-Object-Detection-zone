@@ -1,6 +1,8 @@
+import logging
+from math import isfinite
 from urllib.parse import urlsplit, urlunsplit
 
-from PySide6.QtCore import QSize, Qt, Signal
+from PySide6.QtCore import QSettings, QSize, Qt, Signal
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -20,6 +22,7 @@ from PySide6.QtWidgets import (
     QProgressBar,
     QPushButton,
     QScrollArea,
+    QSplitter,
     QTableWidget,
     QTableWidgetItem,
     QVBoxLayout,
@@ -27,6 +30,84 @@ from PySide6.QtWidgets import (
 )
 
 from .widgets import EventDetailsDialog, VideoCanvas
+
+
+def _is_simple_polygon(coordinates):
+    if not isinstance(coordinates, (list, tuple)) or len(coordinates) < 6:
+        return False
+    if len(coordinates) % 2:
+        return False
+    try:
+        points = [
+            (float(coordinates[index]), float(coordinates[index + 1]))
+            for index in range(0, len(coordinates), 2)
+        ]
+    except (TypeError, ValueError):
+        return False
+    if any(
+        not isfinite(x) or not isfinite(y)
+        or not 0 <= x <= 1 or not 0 <= y <= 1
+        for x, y in points
+    ):
+        return False
+    if len(set(points)) != len(points):
+        return False
+    if abs(sum(
+        x1 * y2 - x2 * y1
+        for (x1, y1), (x2, y2) in zip(points, points[1:] + points[:1])
+    )) < 1e-9:
+        return False
+
+    def orientation(first, second, third):
+        return (
+            (second[0] - first[0]) * (third[1] - first[1])
+            - (second[1] - first[1]) * (third[0] - first[0])
+        )
+
+    def on_segment(first, second, point):
+        return (
+            min(first[0], second[0]) <= point[0] <= max(first[0], second[0])
+            and min(first[1], second[1]) <= point[1] <= max(first[1], second[1])
+        )
+
+    def segments_intersect(first, second, third, fourth):
+        epsilon = 1e-9
+        first_orientation = orientation(first, second, third)
+        second_orientation = orientation(first, second, fourth)
+        third_orientation = orientation(third, fourth, first)
+        fourth_orientation = orientation(third, fourth, second)
+        if (
+            (first_orientation > epsilon and second_orientation < -epsilon)
+            or (first_orientation < -epsilon and second_orientation > epsilon)
+        ) and (
+            (third_orientation > epsilon and fourth_orientation < -epsilon)
+            or (third_orientation < -epsilon and fourth_orientation > epsilon)
+        ):
+            return True
+        return (
+            abs(first_orientation) <= epsilon
+            and on_segment(first, second, third)
+            or abs(second_orientation) <= epsilon
+            and on_segment(first, second, fourth)
+            or abs(third_orientation) <= epsilon
+            and on_segment(third, fourth, first)
+            or abs(fourth_orientation) <= epsilon
+            and on_segment(third, fourth, second)
+        )
+
+    edges = list(zip(points, points[1:] + points[:1]))
+    edge_count = len(edges)
+    for first_index, (first, second) in enumerate(edges):
+        for second_index in range(first_index + 1, edge_count):
+            if (
+                second_index == first_index + 1
+                or first_index == 0 and second_index == edge_count - 1
+            ):
+                continue
+            third, fourth = edges[second_index]
+            if segments_intersect(first, second, third, fourth):
+                return False
+    return True
 
 
 COCO_CLASSES = [
@@ -44,6 +125,8 @@ COCO_CLASSES = [
     'refrigerator', 'book', 'clock', 'vase', 'scissors', 'teddy bear',
     'hair drier', 'toothbrush',
 ]
+
+logger = logging.getLogger(__name__)
 
 ZONE_COLORS = [
     '#4ADE80', '#60A5FA', '#F472B6', '#FBBF24',
@@ -157,12 +240,19 @@ class CameraDialog(QDialog):
     def __init__(self, camera=None, parent=None):
         super().__init__(parent)
         self.setWindowTitle('Edit Camera' if camera else 'Add Camera')
+        self.setMinimumWidth(420)
         form = QFormLayout(self)
+        form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.ExpandingFieldsGrow)
         self.name = QLineEdit((camera or {}).get('name', ''))
         self.source = QLineEdit((camera or {}).get('source_url', ''))
         self.kind = QComboBox()
         self.kind.addItems(['rtsp', 'usb', 'file'])
         self.kind.setCurrentText((camera or {}).get('camera_type', 'rtsp'))
+        self.kind.setMinimumWidth(180)
+        self.kind.setSizeAdjustPolicy(
+            QComboBox.SizeAdjustPolicy.AdjustToContents
+        )
+        self.kind.view().setMinimumWidth(180)
         form.addRow('Camera name', self.name)
         form.addRow('Source URL / camera index', self.source)
         form.addRow('Camera type', self.kind)
@@ -299,10 +389,13 @@ class CamerasPage(QWidget):
 
 
 class EventsPage(QWidget):
-    def __init__(self, api, open_event, refresh, parent=None):
+    _NO_ZONE_FILTER = 'no-zone'
+
+    def __init__(self, api, open_event, refresh, parent=None, play_event=None):
         super().__init__(parent)
         self.api = api
         self.open_event = open_event
+        self.play_event = play_event or open_event
         layout = QVBoxLayout(self)
         header = QHBoxLayout()
         title = QLabel('Detection Events')
@@ -311,9 +404,41 @@ class EventsPage(QWidget):
         header.addStretch(1)
         header.addWidget(make_button('Refresh', refresh, 'Refresh events'))
         layout.addLayout(header)
-        self.table = QTableWidget(0, 7)
+        filters = QHBoxLayout()
+        filters.addWidget(QLabel('Object'))
+        self.object_filter = QComboBox()
+        self.object_filter.addItem('All objects', None)
+        self.object_filter.setMinimumWidth(140)
+        filters.addWidget(self.object_filter)
+        filters.addWidget(QLabel('Camera'))
+        self.camera_filter = QComboBox()
+        self.camera_filter.addItem('All cameras', None)
+        self.camera_filter.setMinimumWidth(160)
+        filters.addWidget(self.camera_filter)
+        filters.addWidget(QLabel('Zone'))
+        self.zone_filter = QComboBox()
+        self.zone_filter.addItem('All zones', None)
+        self.zone_filter.setMinimumWidth(160)
+        filters.addWidget(self.zone_filter)
+        filters.addWidget(QLabel('Event'))
+        self.event_type_filter = QComboBox()
+        self.event_type_filter.addItem('All events', None)
+        self.event_type_filter.setMinimumWidth(130)
+        filters.addWidget(self.event_type_filter)
+        filters.addStretch(1)
+        self.event_count = QLabel('Showing 0 of 0 events')
+        filters.addWidget(self.event_count)
+        layout.addLayout(filters)
+        self.object_filter.currentIndexChanged.connect(self._render_events)
+        self.camera_filter.currentIndexChanged.connect(self._render_events)
+        self.zone_filter.currentIndexChanged.connect(self._render_events)
+        self.event_type_filter.currentIndexChanged.connect(self._render_events)
+        self.table = QTableWidget(0, 8)
         self.table.setHorizontalHeaderLabels(
-            ['ID', 'Object', 'Event', 'Camera', 'Zone', 'Time', 'Confidence'],
+            [
+                'ID', 'Object', 'Event', 'Camera', 'Zone', 'Time',
+                'Confidence', 'Video',
+            ],
         )
         header = self.table.horizontalHeader()
         for column in range(5):
@@ -323,6 +448,7 @@ class EventsPage(QWidget):
             )
         header.setSectionResizeMode(5, QHeaderView.ResizeMode.Stretch)
         header.setSectionResizeMode(6, QHeaderView.ResizeMode.ResizeToContents)
+        header.setSectionResizeMode(7, QHeaderView.ResizeMode.ResizeToContents)
         header.setStretchLastSection(False)
         self.table.verticalHeader().setVisible(False)
         self.table.verticalHeader().setDefaultSectionSize(36)
@@ -330,26 +456,157 @@ class EventsPage(QWidget):
         self.table.cellDoubleClicked.connect(self._open_row)
         layout.addWidget(self.table, 1)
         self.events = []
+        self.visible_events = []
 
     def set_events(self, events):
         self.events = list(events)
-        self.table.setRowCount(len(events))
-        for row, event in enumerate(events):
+        self._set_filter_options(
+            self.object_filter,
+            'All objects',
+            sorted({
+                str(event.get('object_name') or 'Unknown object')
+                for event in self.events
+            }, key=str.casefold),
+        )
+        self._set_filter_options(
+            self.camera_filter,
+            'All cameras',
+            sorted({
+                str(event.get('camera_name') or 'Unknown camera')
+                for event in self.events
+            }, key=str.casefold),
+        )
+        zone_options = {}
+        for event in self.events:
+            zone_id = event.get('zone_id')
+            if zone_id is None:
+                zone_options[self._NO_ZONE_FILTER] = (
+                    'No zone (legacy)',
+                    self._NO_ZONE_FILTER,
+                )
+                continue
+            zone_name = event.get('zone_name') or f'Zone {zone_id}'
+            camera_name = event.get('camera_name')
+            label = (
+                f'{zone_name} · {camera_name} (#{zone_id})'
+                if camera_name
+                else f'{zone_name} (#{zone_id})'
+            )
+            zone_options[zone_id] = (label, zone_id)
+        self._set_filter_options(
+            self.zone_filter,
+            'All zones',
+            sorted(
+                zone_options.values(),
+                key=lambda option: option[0].casefold(),
+            ),
+        )
+        self._set_filter_options(
+            self.event_type_filter,
+            'All events',
+            sorted({
+                str(event.get('event_type') or '').upper()
+                for event in self.events
+                if event.get('event_type')
+            }),
+        )
+        self._render_events()
+
+    @staticmethod
+    def _set_filter_options(combo, all_label, values):
+        selected = combo.currentData()
+        combo.blockSignals(True)
+        combo.clear()
+        combo.addItem(all_label, None)
+        for value in values:
+            if isinstance(value, tuple):
+                combo.addItem(*value)
+            else:
+                combo.addItem(value, value)
+        selected_index = combo.findData(selected) if selected is not None else 0
+        combo.setCurrentIndex(max(0, selected_index))
+        combo.blockSignals(False)
+
+    def _render_events(self, _index=None):
+        selected_object = self.object_filter.currentData()
+        selected_camera = self.camera_filter.currentData()
+        selected_zone = self.zone_filter.currentData()
+        selected_type = self.event_type_filter.currentData()
+        self.visible_events = [
+            event for event in self.events
+            if (
+                selected_object is None
+                or str(event.get('object_name') or 'Unknown object') == selected_object
+            )
+            and (
+                selected_camera is None
+                or str(event.get('camera_name') or 'Unknown camera') == selected_camera
+            )
+            and (
+                selected_zone is None
+                or (
+                    event.get('zone_id') is None
+                    if selected_zone == self._NO_ZONE_FILTER
+                    else event.get('zone_id') == selected_zone
+                )
+            )
+            and (
+                selected_type is None
+                or str(event.get('event_type') or '').upper() == selected_type
+            )
+        ]
+        self.event_count.setText(
+            f'Showing {len(self.visible_events)} of {len(self.events)} events',
+        )
+        for row in range(self.table.rowCount()):
+            widget = self.table.cellWidget(row, 7)
+            if widget is not None:
+                self.table.removeCellWidget(row, 7)
+                widget.deleteLater()
+        self.table.setRowCount(len(self.visible_events))
+        displayed_videos = set()
+        for row, event in enumerate(self.visible_events):
             values = (
                 event.get('id'),
                 event.get('object_name'),
                 event.get('event_type'),
                 event.get('camera_name'),
-                event.get('zone_name'),
+                event.get('zone_name') or 'No zone (legacy)',
                 event.get('timestamp'),
                 f"{float(event.get('confidence') or 0) * 100:.0f}%",
             )
             for column, value in enumerate(values):
                 self.table.setItem(row, column, QTableWidgetItem(str(value)))
+            video_path = event.get('video_path')
+            if video_path in displayed_videos:
+                item = QTableWidgetItem('Same clip')
+                item.setToolTip(
+                    'This event shares its zone-activity video with another row.',
+                )
+                self.table.setItem(row, 7, item)
+            elif video_path:
+                displayed_videos.add(video_path)
+                self.table.setCellWidget(
+                    row,
+                    7,
+                    make_button(
+                        'Play',
+                        lambda checked=False, item=event: self.play_event(item),
+                        f"Play video for event {event.get('id')}",
+                    ),
+                )
+            elif event.get('event_type') == 'ENTER':
+                item = QTableWidgetItem('Recording...')
+                item.setToolTip(
+                    'The clip is ready to play after the subject exits this zone.',
+                )
+                self.table.setItem(row, 7, item)
+            else:
+                self.table.setItem(row, 7, QTableWidgetItem(''))
 
     def _open_row(self, row, _column):
-        if 0 <= row < len(self.events):
-            self.open_event(self.events[row])
+        if 0 <= row < len(self.visible_events):
+            self.open_event(self.visible_events[row])
 
 
 class _StatisticsBreakdown(QFrame):
@@ -407,6 +664,59 @@ class _StatisticsBreakdown(QFrame):
                 'QProgressBar::chunk {background:#3b82f6;border-radius:4px;}'
             )
             row_layout.addWidget(bar)
+            self.rows.addWidget(row)
+        self.rows.addStretch(1)
+
+
+class _ZoneFlowBreakdown(QFrame):
+    def __init__(self):
+        super().__init__()
+        self.setObjectName('statisticsCard')
+        self.setStyleSheet(
+            'QFrame#statisticsCard {background:#111b2e;'
+            'border:1px solid #263449;border-radius:8px;}'
+        )
+        layout = QVBoxLayout(self)
+        heading = QLabel('Zone entry / exit counts')
+        heading.setStyleSheet('font-size:15px;font-weight:600;')
+        layout.addWidget(heading)
+        self.scroll = QScrollArea()
+        self.scroll.setWidgetResizable(True)
+        self.scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self.rows_widget = QWidget()
+        self.rows = QVBoxLayout(self.rows_widget)
+        self.rows.setContentsMargins(2, 4, 2, 4)
+        self.rows.setSpacing(12)
+        self.scroll.setWidget(self.rows_widget)
+        layout.addWidget(self.scroll, 1)
+
+    def set_events(self, events):
+        while self.rows.count():
+            item = self.rows.takeAt(0)
+            if item.widget():
+                item.widget().deleteLater()
+
+        counts = {}
+        for event in events:
+            zone = event.get('zone_name')
+            event_type = str(event.get('event_type', '')).upper()
+            if zone and zone != 'Outside zones' and event_type in {'ENTER', 'EXIT'}:
+                counts.setdefault(zone, {'ENTER': 0, 'EXIT': 0})[event_type] += 1
+
+        if not counts:
+            self.rows.addWidget(QLabel('No zone events recorded.'))
+            self.rows.addStretch(1)
+            return
+
+        for zone, totals in sorted(counts.items()):
+            row = QWidget()
+            row_layout = QHBoxLayout(row)
+            row_layout.setContentsMargins(0, 0, 0, 0)
+            name = QLabel(zone)
+            name.setToolTip(zone)
+            row_layout.addWidget(name, 1)
+            row_layout.addWidget(QLabel(f"IN: {totals['ENTER']}"))
+            row_layout.addWidget(QLabel(f"OUT: {totals['EXIT']}"))
             self.rows.addWidget(row)
         self.rows.addStretch(1)
 
@@ -474,8 +784,10 @@ class StatisticsPage(QWidget):
         breakdowns.setSpacing(12)
         self.objects_breakdown = _StatisticsBreakdown('Events by object')
         self.cameras_breakdown = _StatisticsBreakdown('Events by camera')
+        self.zone_flow_breakdown = _ZoneFlowBreakdown()
         breakdowns.addWidget(self.objects_breakdown, 1)
         breakdowns.addWidget(self.cameras_breakdown, 1)
+        breakdowns.addWidget(self.zone_flow_breakdown, 1)
         layout.addLayout(breakdowns, 1)
 
     def set_data(self, stats, events):
@@ -502,6 +814,7 @@ class StatisticsPage(QWidget):
             camera_counts[camera] = camera_counts.get(camera, 0) + 1
         self.objects_breakdown.set_counts(object_counts)
         self.cameras_breakdown.set_counts(camera_counts)
+        self.zone_flow_breakdown.set_events(events)
 
 
 class SettingsPage(QWidget):
@@ -700,6 +1013,7 @@ class LivePage(QWidget):
                 )
                 header.addWidget(button)
                 canvas = VideoCanvas()
+                canvas.setMinimumHeight(self._canvas_minimum_height())
                 count = QLabel('0 objects')
                 count.setStyleSheet('color:#94a3b8;')
                 card_layout.addLayout(header)
@@ -723,7 +1037,12 @@ class LivePage(QWidget):
 
     def _set_columns(self, index):
         self.columns = index + 1
+        for widgets in self._camera_widgets.values():
+            widgets[4].setMinimumHeight(self._canvas_minimum_height())
         self.set_cameras(self._cameras)
+
+    def _canvas_minimum_height(self):
+        return {1: 380, 2: 280, 3: 240, 4: 220}[self.columns]
 
     def _set_paused(self, paused):
         self.paused = paused
@@ -779,7 +1098,7 @@ class ZoneSettingsDialog(QDialog):
         self.enabled = QCheckBox('Zone enabled')
         self.enabled.setChecked(self.zone.get('enabled', True))
         form.addRow('', self.enabled)
-        self.telegram = QCheckBox('Send detection photos to Telegram')
+        self.telegram = QCheckBox('Send zone photos and clips to Telegram')
         self.telegram.setChecked(self.zone.get('telegram_enabled', False))
         form.addRow('', self.telegram)
         layout.addLayout(form)
@@ -897,10 +1216,12 @@ class ZonesPage(QWidget):
         self.rectangle_button = make_button(
             'Draw rectangle',
             lambda: self._start_drawing('rectangle'),
+            'Drag from one corner to the opposite corner.',
         )
         self.polygon_button = make_button(
             'Draw polygon',
             lambda: self._start_drawing('polygon'),
+            'Click each corner once. Do not cross the outline.',
         )
         self.clear_button = make_button('Clear drawing', self.canvas_clear)
         self.finish_button = make_button('Finish zone', self._finish_drawing)
@@ -915,11 +1236,53 @@ class ZonesPage(QWidget):
         body = QHBoxLayout()
         self.canvas = VideoCanvas()
         self.canvas.zone_drawn.connect(self._finish_drawing)
-        body.addWidget(self.canvas, 3)
+        self.canvas.setMinimumWidth(280)
         self.zone_list = QListWidget()
-        body.addWidget(self.zone_list, 2)
+        self.zone_list.setMinimumWidth(180)
+        self.content_splitter = QSplitter(Qt.Orientation.Horizontal)
+        self.content_splitter.setHandleWidth(8)
+        self.content_splitter.setChildrenCollapsible(False)
+        self.content_splitter.setStyleSheet(
+            'QSplitter::handle {background:#263449;}'
+            'QSplitter::handle:hover {background:#60a5fa;}'
+        )
+        self.content_splitter.setToolTip(
+            'Drag the divider to resize the camera preview and zone list.'
+        )
+        self.content_splitter.addWidget(self.canvas)
+        self.content_splitter.addWidget(self.zone_list)
+        self.content_splitter.setSizes([600, 400])
+        self.zone_splitter_settings = QSettings(
+            'LiveMonitoring',
+            'LiveMonitoring',
+        )
+        saved_sizes = self.zone_splitter_settings.value(
+            'zone_preview_splitter_sizes',
+            [],
+        )
+        if (
+            isinstance(saved_sizes, list)
+            and len(saved_sizes) == 2
+            and all(isinstance(size, int) and size > 0 for size in saved_sizes)
+        ):
+            self.content_splitter.setSizes(saved_sizes)
+        elif saved_sizes:
+            logger.warning(
+                'Ignoring invalid saved Detection Zones splitter sizes: %r',
+                saved_sizes,
+            )
+        self.content_splitter.splitterMoved.connect(
+            self._save_splitter_sizes,
+        )
+        body.addWidget(self.content_splitter)
         layout.addLayout(body, 1)
         self._set_drawing_controls(False)
+
+    def _save_splitter_sizes(self, *_):
+        self.zone_splitter_settings.setValue(
+            'zone_preview_splitter_sizes',
+            self.content_splitter.sizes(),
+        )
 
     def set_data(self, cameras, zones):
         selected = self.camera.currentData()
@@ -1012,6 +1375,13 @@ class ZonesPage(QWidget):
         if mode == 'polygon' and len(coords) < 6:
             QMessageBox.warning(self, 'More points needed', 'Add at least three polygon points.')
             return
+        if mode == 'polygon' and not _is_simple_polygon(coords):
+            QMessageBox.warning(
+                self,
+                'Invalid polygon',
+                'The outline has repeated points or crosses itself. Clear it and click each corner once.',
+            )
+            return
         dialog = ZoneSettingsDialog(parent=self)
         if dialog.exec() != QDialog.DialogCode.Accepted:
             return
@@ -1043,6 +1413,12 @@ class ZonesPage(QWidget):
             if zone.get('camera_id') != camera_id:
                 continue
             label = f"{zone.get('name')}  |  {'ON' if zone.get('enabled') else 'OFF'}"
+            invalid_polygon = (
+                zone.get('zone_type') == 'polygon'
+                and not _is_simple_polygon(zone.get('coordinates'))
+            )
+            if invalid_polygon:
+                label += '  |  Invalid outline'
             if zone.get('telegram_enabled'):
                 label += '  |  Telegram'
             item = QListWidgetItem(label)
@@ -1053,7 +1429,10 @@ class ZonesPage(QWidget):
             row.setContentsMargins(2, 0, 2, 0)
             row.setSpacing(8)
             zone_label = QLabel(label)
-            zone_label.setToolTip(label)
+            zone_label.setToolTip(
+                f'{label}. Delete and redraw this zone if its outline crosses itself.'
+                if invalid_polygon else label
+            )
             row.addWidget(zone_label, 1)
             row.addWidget(make_button(
                 'Edit',

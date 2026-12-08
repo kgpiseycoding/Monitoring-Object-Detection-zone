@@ -1,16 +1,10 @@
-Live Monitoring for Windows
+Monitoring Object Detection Zone for Windows
 
-1. Run LiveMonitoring-Windows-Setup.exe and complete the installation.
-2. Open Live Monitoring from the Start menu or desktop shortcut.
-3. Keep the console window open while using the app.
+Run MonitoringObjectDetection_Setup.exe, complete the installation, and open
+the application from the Start menu or optional desktop shortcut. The
+installer includes the application runtime, dependencies, and YOLO model;
+end users do not need to install Python or run a command prompt.
 
-The first launch requires Python 3.9 or later and an internet connection.
-It installs the Python desktop and backend dependencies and starts the local
-API. The database, snapshots, and private settings are stored under
-%LOCALAPPDATA%\Live Monitoring.
-
-Telegram is optional. Configure the bot token and chat ID in:
-%LOCALAPPDATA%\Live Monitoring\.env
-
-The installer does not contain Telegram credentials. Never send or commit
-your .env file.
+The application stores its database, snapshots, videos, settings, and logs in
+%LOCALAPPDATA%\Live Monitoring. Telegram credentials are not included in the
+installer.

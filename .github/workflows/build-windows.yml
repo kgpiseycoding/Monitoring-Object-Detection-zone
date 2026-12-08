@@ -1,0 +1,121 @@
+name: Build Windows installer
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: |
+            python_backend/requirements.txt
+            python_backend/requirements-windows.txt
+            requirements-build.txt
+      - name: Install Inno Setup
+        run: choco install innosetup --yes --no-progress
+      - name: Set application version
+        shell: pwsh
+        run: |
+          $version = "1.1.0"
+          if ($env:GITHUB_REF -like "refs/tags/v*") {
+            $version = $env:GITHUB_REF_NAME.Substring(1)
+          }
+          if ($version -notmatch '^\d+\.\d+\.\d+([.-][0-9A-Za-z.-]+)?$') {
+            throw "Unsupported application version: $version"
+          }
+          "APP_VERSION=$version" >> $env:GITHUB_ENV
+      - name: Build standalone application and installer
+        shell: cmd
+        run: build_windows.bat
+      - name: Run unit tests
+        shell: pwsh
+        run: |
+          $env:PYTHONPATH = "$PWD;$PWD\python_backend"
+          $python = "build\windows-venv\Scripts\python.exe"
+          & $python -m unittest discover -s python_backend\tests
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $python -m unittest discover -s python_desktop\tests
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Smoke-test frozen backend without Python on PATH
+        shell: pwsh
+        run: |
+          $exe = (Resolve-Path "build\MonitoringObjectDetection\MonitoringObjectDetection.exe").Path
+          $env:LIVE_MONITORING_DATA_DIR = Join-Path $env:LOCALAPPDATA "Live Monitoring"
+          $env:YOLO_CONFIG_DIR = Join-Path $env:LIVE_MONITORING_DATA_DIR "ultralytics"
+          $originalPath = $env:PATH
+          $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
+          $process = Start-Process -FilePath $exe -ArgumentList "--backend" -PassThru
+          try {
+            $deadline = (Get-Date).AddMinutes(3)
+            $health = $null
+            while ((Get-Date) -lt $deadline) {
+              if ($process.HasExited) { break }
+              try {
+                $health = Invoke-RestMethod -Uri "http://127.0.0.1:8000/health" -TimeoutSec 2
+                if ($health.status -eq "ok") { break }
+              } catch {}
+              Start-Sleep -Seconds 2
+            }
+            if ($process.HasExited) {
+              $log = Join-Path $env:LIVE_MONITORING_DATA_DIR "backend.log"
+              if (Test-Path $log) { Get-Content $log }
+              throw "The frozen backend exited before becoming healthy."
+            }
+            if ($null -eq $health -or $health.status -ne "ok") {
+              throw "The frozen backend did not become healthy within three minutes."
+            }
+          } finally {
+            $env:PATH = $originalPath
+            if (-not $process.HasExited) {
+              Stop-Process -Id $process.Id -Force
+              Wait-Process -Id $process.Id -Timeout 10 -ErrorAction SilentlyContinue
+            }
+          }
+      - name: Test silent installation and uninstallation
+        shell: pwsh
+        run: |
+          $installer = (Resolve-Path "build\installer\MonitoringObjectDetection_Setup.exe").Path
+          $installDir = Join-Path $env:RUNNER_TEMP "Monitoring Object Detection Install"
+          $installArgs = @(
+            "/VERYSILENT",
+            "/SUPPRESSMSGBOXES",
+            "/NORESTART",
+            "/DIR=`"$installDir`""
+          )
+          $install = Start-Process -FilePath $installer -ArgumentList $installArgs -Wait -PassThru
+          if ($install.ExitCode -ne 0) { throw "Installer exited with code $($install.ExitCode)." }
+          $installedExe = Join-Path $installDir "MonitoringObjectDetection.exe"
+          $uninstaller = Join-Path $installDir "unins000.exe"
+          if (-not (Test-Path $installedExe) -or -not (Test-Path $uninstaller)) {
+            throw "The installer did not create the expected application files."
+          }
+          $uninstall = Start-Process -FilePath $uninstaller -ArgumentList @(
+            "/VERYSILENT",
+            "/SUPPRESSMSGBOXES",
+            "/NORESTART"
+          ) -Wait -PassThru
+          if ($uninstall.ExitCode -ne 0) { throw "Uninstaller exited with code $($uninstall.ExitCode)." }
+          if (Test-Path $installedExe) { throw "The application remained after uninstallation." }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MonitoringObjectDetection-Windows
+          path: build/installer/MonitoringObjectDetection_Setup.exe
+          if-no-files-found: error
+      - name: Publish installer to GitHub release
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: build/installer/MonitoringObjectDetection_Setup.exe
+          generate_release_notes: true
+          overwrite_files: true

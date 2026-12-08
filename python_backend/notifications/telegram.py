@@ -39,12 +39,18 @@ def update_telegram_settings(token=None, chat_id=None, clear=False):
         env_path.chmod(0o600)
 
 
-class TelegramPhotoQueue(asyncio.Queue):
+class TelegramMediaQueue(asyncio.Queue):
     def __init__(self):
         super().__init__()
 
     def put_photo_nowait(self, photo, caption):
-        self.put_nowait((photo, caption))
+        self.put_nowait(('photo', photo, caption))
+
+    def put_video_nowait(self, video_path, caption):
+        self.put_nowait(('video', video_path, caption))
+
+
+TelegramPhotoQueue = TelegramMediaQueue
 
 
 class TelegramNotifier:
@@ -105,6 +111,59 @@ class TelegramNotifier:
         if not isinstance(result, dict) or result.get('ok') is not True:
             logger.error(
                 'Telegram rejected a sendPhoto request: %s',
+                description or 'no error description',
+            )
+            return False
+        return True
+
+    def send_video(self, video_path, caption: str) -> bool:
+        token = os.getenv('TELEGRAM_BOT_TOKEN')
+        chat_id = os.getenv('TELEGRAM_CHAT_ID')
+        path = os.fspath(video_path)
+        if not token or not chat_id or not os.path.isfile(path):
+            return False
+
+        url = f'https://api.telegram.org/bot{token}/sendVideo'
+        try:
+            with open(path, 'rb') as video_file:
+                response = httpx.post(
+                    url,
+                    data={'chat_id': chat_id, 'caption': caption[:1024]},
+                    files={
+                        'video': (
+                            os.path.basename(path),
+                            video_file,
+                            'video/mp4',
+                        ),
+                    },
+                    timeout=60.0,
+                )
+        except (OSError, httpx.HTTPError) as error:
+            logger.error(
+                'Telegram video delivery failed (%s).',
+                type(error).__name__,
+            )
+            return False
+
+        try:
+            result = response.json()
+        except ValueError:
+            result = None
+        description = (
+            result.get('description')
+            if isinstance(result, dict)
+            else None
+        )
+        if not response.is_success:
+            logger.error(
+                'Telegram video delivery failed (HTTP %s): %s',
+                response.status_code,
+                description or 'no error description',
+            )
+            return False
+        if not isinstance(result, dict) or result.get('ok') is not True:
+            logger.error(
+                'Telegram rejected a sendVideo request: %s',
                 description or 'no error description',
             )
             return False

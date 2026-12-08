@@ -63,3 +63,6 @@ class ApiClient:
             raise RuntimeError(f'Could not load snapshot (HTTP {response.status_code})')
         return response.content
 
+    def video_url(self, event_id):
+        return f'{self.base_url}/api/events/{event_id}/video'
+

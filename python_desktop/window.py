@@ -96,7 +96,12 @@ class MainWindow(QMainWindow):
         )
         self.camera_page = CamerasPage(self.api, self.refresh_data)
         self.zone_page = ZonesPage(self.api, self.refresh_data)
-        self.events_page = EventsPage(self.api, self.open_event, self.refresh_data)
+        self.events_page = EventsPage(
+            self.api,
+            self.open_event,
+            self.refresh_data,
+            play_event=lambda event: self.open_event(event, autoplay=True),
+        )
         self.statistics_page = StatisticsPage(self.refresh_data)
         self.settings_page = SettingsPage(self.api, self._save_base_url)
         self.pages_list = [
@@ -153,7 +158,11 @@ class MainWindow(QMainWindow):
             data = self.api.load_dashboard()
             self.cameras = data['cameras']
             self.zones = data['zones']
-            self.events = data['events']
+            self.events = sorted(
+                data['events'],
+                key=lambda event: event.get('timestamp') or '',
+                reverse=True,
+            )
             self.stats = data['statistics']
             self.app_settings = data['settings']
             self.dashboard_page.set_data(self.stats, self.events)
@@ -201,10 +210,17 @@ class MainWindow(QMainWindow):
     def _on_event_message(self, payload):
         if not payload.get('id'):
             return
-        self.events = [
-            payload,
-            *[event for event in self.events if event.get('id') != payload['id']],
-        ][:500]
+        self.events = sorted(
+            [
+                payload,
+                *[
+                    event for event in self.events
+                    if event.get('id') != payload['id']
+                ],
+            ][:500],
+            key=lambda event: event.get('timestamp') or '',
+            reverse=True,
+        )
         self.live_page.set_events(self.events)
         self.dashboard_page.set_data(self.stats, self.events)
         self.events_page.set_events(self.events)
@@ -218,10 +234,10 @@ class MainWindow(QMainWindow):
         if not connected and message:
             self.statusBar().showMessage(f'Event stream disconnected: {message}')
 
-    def open_event(self, event):
+    def open_event(self, event, autoplay=False):
         if not event:
             return
-        dialog = EventDetailsDialog(event, self.api, self)
+        dialog = EventDetailsDialog(event, self.api, self, autoplay=autoplay)
         dialog.exec()
 
     def _save_base_url(self, value):

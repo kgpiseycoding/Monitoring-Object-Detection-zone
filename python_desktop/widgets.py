@@ -1,17 +1,19 @@
 from pathlib import Path
 
-from PySide6.QtCore import QPointF, QRectF, Qt, Signal
-from PySide6.QtGui import QColor, QImage, QPainter, QPen, QPixmap
-from PySide6.QtMultimedia import QSoundEffect
+from PySide6.QtCore import QPointF, QRectF, Qt, Signal, QTimer, QUrl
+from PySide6.QtGui import QColor, QGuiApplication, QImage, QPainter, QPen, QPixmap
+from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer, QSoundEffect
+from PySide6.QtMultimediaWidgets import QVideoWidget
 from PySide6.QtWidgets import (
     QDialog,
     QDialogButtonBox,
     QFormLayout,
+    QHBoxLayout,
     QLabel,
+    QPushButton,
     QVBoxLayout,
     QWidget,
 )
-from PySide6.QtCore import QUrl
 
 
 APP_STYLESHEET = """
@@ -230,16 +232,96 @@ class DetectionSound:
         self._effect.play()
 
 
+class SnapshotPreviewDialog(QDialog):
+    def __init__(self, pixmap, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle('Captured subject')
+        self._source_pixmap = QPixmap(pixmap)
+        screen = QGuiApplication.primaryScreen()
+        if screen is None:
+            self.resize(900, 700)
+        else:
+            available = screen.availableGeometry()
+            self.resize(
+                min(980, round(available.width() * 0.9)),
+                min(850, round(available.height() * 0.9)),
+            )
+        self.image = QLabel()
+        self.image.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.image.setMinimumSize(320, 240)
+        layout = QVBoxLayout(self)
+        layout.addWidget(self.image, 1)
+        self._update_image()
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self._update_image()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._update_image()
+
+    def _update_image(self):
+        if self._source_pixmap.isNull():
+            return
+        self.image.setPixmap(
+            self._source_pixmap.scaled(
+                self.image.size(),
+                Qt.AspectRatioMode.KeepAspectRatio,
+                Qt.TransformationMode.SmoothTransformation,
+            ),
+        )
+
+
 class EventDetailsDialog(QDialog):
-    def __init__(self, event, api, parent=None):
+    def __init__(self, event, api, parent=None, autoplay=False):
         super().__init__(parent)
         self.setWindowTitle(f"{event.get('object_name', 'Object')} {event.get('event_type', '')}")
-        self.resize(720, 560)
+        has_video = bool(event.get('video_path'))
+        self._autoplay = autoplay and has_video
+        screen = QGuiApplication.primaryScreen()
+        if screen is None:
+            self.resize(900, 760 if has_video else 560)
+        else:
+            available = screen.availableGeometry()
+            self.resize(
+                min(980, round(available.width() * 0.9)),
+                min(850, round(available.height() * 0.9)),
+            )
         layout = QVBoxLayout(self)
         image = QLabel('Loading snapshot…')
         image.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        image.setMinimumHeight(340)
-        layout.addWidget(image, 1)
+        image.setMinimumHeight(260 if has_video else 340)
+        self.snapshot_image = image
+        self.snapshot_pixmap = QPixmap()
+        layout.addWidget(image, 2 if has_video else 1)
+        self.view_snapshot_button = QPushButton('Enlarge image')
+        self.view_snapshot_button.setEnabled(False)
+        self.view_snapshot_button.clicked.connect(self._show_snapshot)
+        if has_video:
+            self.video = QVideoWidget()
+            self.video.setMinimumHeight(180)
+            layout.addWidget(self.video, 1)
+            self.media_player = QMediaPlayer(self)
+            self.audio_output = QAudioOutput(self)
+            self.audio_output.setVolume(0)
+            self.media_player.setAudioOutput(self.audio_output)
+            self.media_player.setVideoOutput(self.video)
+            self.media_player.setSource(
+                QUrl(api.video_url(event['id'])),
+            )
+            video_controls = QHBoxLayout()
+            video_controls.addWidget(self.view_snapshot_button)
+            video_controls.addStretch(1)
+            self.play_video_button = QPushButton('Play video clip')
+            self.play_video_button.clicked.connect(self._toggle_video)
+            video_controls.addWidget(self.play_video_button)
+            layout.addLayout(video_controls)
+        else:
+            image_controls = QHBoxLayout()
+            image_controls.addStretch(1)
+            image_controls.addWidget(self.view_snapshot_button)
+            layout.addLayout(image_controls)
         form = QFormLayout()
         for label, key in (
             ('Camera', 'camera_name'),
@@ -263,15 +345,48 @@ class EventDetailsDialog(QDialog):
             if data:
                 pixmap = QPixmap()
                 pixmap.loadFromData(data)
-                image.setPixmap(
-                    pixmap.scaled(
-                        image.size(),
-                        Qt.AspectRatioMode.KeepAspectRatio,
-                        Qt.TransformationMode.SmoothTransformation,
-                    ),
-                )
+                self.snapshot_pixmap = pixmap
+                self.view_snapshot_button.setEnabled(not pixmap.isNull())
+                self._update_snapshot_image()
             else:
                 image.setText('No captured image is available for this event.')
         except Exception as error:
             image.setText(f'Could not load snapshot: {error}')
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self._update_snapshot_image()
+        if self._autoplay:
+            self._autoplay = False
+            self.play_video_button.setText('Pause video')
+            QTimer.singleShot(0, self.media_player.play)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._update_snapshot_image()
+
+    def _update_snapshot_image(self):
+        if self.snapshot_pixmap.isNull():
+            return
+        self.snapshot_image.setPixmap(
+            self.snapshot_pixmap.scaled(
+                self.snapshot_image.size(),
+                Qt.AspectRatioMode.KeepAspectRatio,
+                Qt.TransformationMode.SmoothTransformation,
+            ),
+        )
+
+    def _show_snapshot(self):
+        if self.snapshot_pixmap.isNull():
+            return
+        dialog = SnapshotPreviewDialog(self.snapshot_pixmap, self)
+        dialog.exec()
+
+    def _toggle_video(self):
+        if self.media_player.playbackState() == QMediaPlayer.PlaybackState.PlayingState:
+            self.media_player.pause()
+            self.play_video_button.setText('Resume video')
+        else:
+            self.media_player.play()
+            self.play_video_button.setText('Pause video')
 

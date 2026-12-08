@@ -46,7 +46,8 @@ def init_db():
             confidence REAL NOT NULL,
             event_type TEXT NOT NULL,
             timestamp TEXT NOT NULL,
-            snapshot_path TEXT
+            snapshot_path TEXT,
+            video_path TEXT
         );
     ''')
     conn.execute('''
@@ -74,6 +75,16 @@ def init_db():
         conn.execute(
             'ALTER TABLE zones ADD COLUMN telegram_enabled INTEGER NOT NULL DEFAULT 0'
         )
+    event_columns = {
+        row['name']
+        for row in conn.execute(
+            'PRAGMA table_info(detection_events)'
+        ).fetchall()
+    }
+    if 'video_path' not in event_columns:
+        conn.execute(
+            'ALTER TABLE detection_events ADD COLUMN video_path TEXT'
+        )
     conn.commit()
 
     cursor = conn.execute('SELECT COUNT(*) FROM cameras')
@@ -88,7 +99,7 @@ def init_db():
         )
         conn.execute(
             'INSERT INTO zones (camera_id, name, zone_type, coordinates, color, enabled, selected_categories, alert_enabled) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
-            (1, 'Restricted Entry', 'rectangle', json.dumps([0.1, 0.1, 0.8, 0.8]), '#EF4444', 1, json.dumps(['person', 'car']), 1),
+            (1, 'Restricted Entry', 'rectangle', json.dumps([0.1, 0.1, 0.8, 0.8]), '#EF4444', 1, json.dumps([]), 1),
         )
     conn.commit()
     conn.close()
