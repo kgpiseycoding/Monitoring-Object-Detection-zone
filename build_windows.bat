@@ -10,8 +10,16 @@ set "PYTHON=%BUILD_ENV%\Scripts\python.exe"
 set "DIST_DIR=%ROOT_DIR%build\MonitoringObjectDetection"
 set "OUTPUT_DIR=%ROOT_DIR%build\installer"
 
-py -3.11 -m venv --clear "%BUILD_ENV%"
-if errorlevel 1 goto :python_missing
+if defined PYTHON_BUILD_EXE (
+    "%PYTHON_BUILD_EXE%" -m venv --clear "%BUILD_ENV%"
+    if errorlevel 1 goto :python_missing
+) else (
+    py -3.11 -m venv --clear "%BUILD_ENV%"
+    if errorlevel 1 (
+        python -m venv --clear "%BUILD_ENV%"
+        if errorlevel 1 goto :python_missing
+    )
+)
 
 "%PYTHON%" -m pip install --upgrade pip
 if errorlevel 1 goto :failed

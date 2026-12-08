@@ -37,6 +37,8 @@ jobs:
           "APP_VERSION=$version" >> $env:GITHUB_ENV
       - name: Build standalone application and installer
         shell: cmd
+        env:
+          PYTHON_BUILD_EXE: python
         run: build_windows.bat
       - name: Run unit tests
         shell: pwsh
