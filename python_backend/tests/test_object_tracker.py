@@ -47,6 +47,52 @@ class ObjectTrackerTests(unittest.TestCase):
         self.assertEqual(original, within_grace)
         self.assertNotEqual(original, after_grace)
 
+    def test_stabilizes_transient_class_changes_on_the_same_track(self):
+        tracker = ObjectTracker()
+        tracked = []
+
+        for now, object_name in enumerate(
+            ('car', 'dog', 'car', 'dog', 'car'),
+        ):
+            detection = self.detection(
+                [10, 10, 40, 60],
+                object_name=object_name,
+            )
+            tracked.extend(
+                tracker.update([detection], camera_id=1, now=now),
+            )
+
+        self.assertEqual(
+            {detection['track_id'] for detection in tracked},
+            {tracked[0]['track_id']},
+        )
+        self.assertEqual(
+            [detection['object_name'] for detection in tracked],
+            ['car'] * len(tracked),
+        )
+        self.assertTrue(tracked[-1]['_track_confirmed'])
+
+    def test_corrects_an_initial_class_error_after_repeated_evidence(self):
+        tracker = ObjectTracker()
+        tracked = []
+
+        for now, object_name in enumerate(('dog', 'car', 'car', 'car')):
+            detection = self.detection(
+                [10, 10, 40, 60],
+                object_name=object_name,
+            )
+            tracked.extend(
+                tracker.update([detection], camera_id=1, now=now),
+            )
+
+        self.assertEqual(
+            [detection['object_name'] for detection in tracked],
+            ['dog', 'dog', 'dog', 'car'],
+        )
+        self.assertFalse(tracked[0]['_track_confirmed'])
+        self.assertFalse(tracked[2]['_track_confirmed'])
+        self.assertTrue(tracked[3]['_track_confirmed'])
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -158,6 +158,51 @@ class ZoneVisitManagerTests(unittest.TestCase):
         )
         self.assertEqual([item['type'] for item in inside_media], ['photo'])
 
+    def test_waits_for_a_stable_class_before_starting_a_visit(self):
+        detection = self.person(12, (0.5, 0.5))
+        detection['_track_confirmed'] = False
+
+        pending_events, _ = self.manager.process_frame(
+            1, 'Front', [self.zone], [detection], self.frame, now=1,
+        )
+        self.assertEqual(pending_events, [])
+        self.assertEqual(self.manager._active, {})
+
+        detection['_track_confirmed'] = True
+        confirmed_events, _ = self.manager.process_frame(
+            1, 'Front', [self.zone], [detection], self.frame, now=1.2,
+        )
+        self.assertEqual(
+            [event['event_type'] for event in confirmed_events],
+            ['ENTER'],
+        )
+
+    def test_class_flicker_does_not_hide_an_active_filtered_visit(self):
+        self.manager.process_frame(
+            1, 'Front', [self.zone],
+            [self.person(12, (0.5, 0.5))],
+            self.frame, now=1,
+        )
+
+        mislabeled = {
+            **self.person(12, (0.9, 0.5)),
+            'object_name': 'dog',
+        }
+        self.manager.process_frame(
+            1, 'Front', [self.zone], [mislabeled], self.frame, now=2,
+        )
+        closed_events, _ = self.manager.process_frame(
+            1, 'Front', [self.zone], [mislabeled], self.frame, now=2.6,
+        )
+
+        self.assertEqual(
+            [event['event_type'] for event in closed_events],
+            ['EXIT', 'ENTER'],
+        )
+        self.assertEqual(self.event_store.events[2]['event_type'], 'EXIT')
+        self.assertEqual(self.event_store.events[2]['object_name'], 'person')
+        self.assertEqual(self.manager._active, {})
+
     def test_overlapping_same_class_tracks_share_one_zone_visit(self):
         zone = {**self.zone, 'selected_categories': []}
         detections = [

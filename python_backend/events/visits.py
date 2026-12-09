@@ -91,16 +91,13 @@ class ZoneVisitManager:
         recording_subjects = {}
 
         for detection in detections:
+            if detection.get('_track_confirmed') is False:
+                continue
             track_id = detection.get('track_id')
             if track_id is None:
                 continue
             for zone in enabled_zones.values():
                 selected_categories = zone.get('selected_categories') or []
-                if (
-                    selected_categories
-                    and detection['object_name'] not in selected_categories
-                ):
-                    continue
                 visit_key = (camera_id, zone['id'], track_id)
                 visit = self._active.get(visit_key)
                 if visit is None:
@@ -111,6 +108,10 @@ class ZoneVisitManager:
                         current_time,
                     ) or visit_key
                     visit = self._active.get(visit_key)
+                if visit is None and selected_categories and (
+                    detection['object_name'] not in selected_categories
+                ):
+                    continue
                 if visit is not None:
                     observed_visit_keys.add(visit_key)
                 if not detection_is_in_zone(detection, zone):
@@ -119,7 +120,11 @@ class ZoneVisitManager:
                 zone_key = (camera_id, zone['id'])
                 recording_subjects.setdefault(zone_key, {})[visit_key[2]] = {
                     'bbox': detection.get('bbox'),
-                    'object_name': detection['object_name'],
+                    'object_name': (
+                        visit['object_name']
+                        if visit is not None
+                        else detection['object_name']
+                    ),
                     'confidence': detection.get('confidence'),
                 }
                 inside_visits.add(visit_key)
