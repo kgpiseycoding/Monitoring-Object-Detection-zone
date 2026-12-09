@@ -1,0 +1,73 @@
+name: Build and publish release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - name: Validate release tag
+        id: version
+        shell: bash
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "Unsupported release tag: $GITHUB_REF_NAME"
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+  windows:
+    name: Build Windows installer
+    needs: version
+    uses: ./.github/workflows/build-windows.yml
+    with:
+      app_version: ${{ needs.version.outputs.version }}
+
+  macos:
+    name: Build macOS DMG
+    needs: version
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build versioned macOS DMG
+        env:
+          APP_VERSION: ${{ needs.version.outputs.version }}
+        run: bash scripts/package_macos.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: LiveMonitoring-macOS
+          path: build/LiveMonitoring-macOS-full-v${{ needs.version.outputs.version }}.dmg
+          if-no-files-found: error
+
+  release:
+    name: Publish GitHub release
+    needs:
+      - version
+      - windows
+      - macos
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+      - name: Create release and upload installers
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.ref_name }}
+          name: Live Monitoring ${{ github.ref_name }}
+          generate_release_notes: true
+          prerelease: ${{ contains(needs.version.outputs.version, '-') }}
+          overwrite_files: true
+          fail_on_unmatched_files: true
+          files: |
+            release-assets/MonitoringObjectDetection-Windows/MonitoringObjectDetection_Setup.exe
+            release-assets/LiveMonitoring-macOS/LiveMonitoring-macOS-full-v${{ needs.version.outputs.version }}.dmg

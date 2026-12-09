@@ -139,10 +139,11 @@ class TelegramNotifierTests(unittest.TestCase):
                     chat_id='-12345',
                 )
                 env_path = Path(temp_dir) / '.env'
-                self.assertEqual(
-                    env_path.stat().st_mode & 0o777,
-                    0o600,
-                )
+                if os.name != 'nt':
+                    self.assertEqual(
+                        env_path.stat().st_mode & 0o777,
+                        0o600,
+                    )
                 notifier = TelegramNotifier()
                 self.assertTrue(notifier.enabled)
 

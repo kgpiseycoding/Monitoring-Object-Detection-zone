@@ -28,9 +28,20 @@ The API is available at `http://127.0.0.1:8000` while the desktop app is running
 
 ## Installers
 
-The Windows installer is a standalone 64-bit application for Windows 10 and 11. It bundles Python, the PySide6 UI, FastAPI backend, CUDA-enabled PyTorch with CPU fallback, OpenCV resources, and the YOLO11n model. End users do not need Python, an IDE, or internet access to install or launch it. On computers without a compatible NVIDIA GPU, inference falls back to CPU; CUDA acceleration requires a compatible NVIDIA driver.
+The Windows installer is a standalone 64-bit application for Windows 10 and 11. The PyInstaller configuration in `MonitoringObjectDetection.spec` bundles Python, the PySide6 UI, FastAPI backend, CUDA-enabled PyTorch with CPU fallback, OpenCV resources, and the YOLO11n model. End users do not need Python, an IDE, or internet access to install or launch it. On computers without a compatible NVIDIA GPU, inference falls back to CPU; CUDA acceleration requires a compatible NVIDIA driver.
 
-To build locally on Windows, install 64-bit Python 3.11 and Inno Setup 6, then run `build_windows.bat`. It creates `build/installer/MonitoringObjectDetection_Setup.exe`. To build remotely, run **Build Windows installer** from GitHub Actions or push a `v*` tag. Download the `MonitoringObjectDetection-Windows` artifact from that workflow run; for tags, the installer is also attached to the GitHub release. The macOS DMG remains the existing source-based package and is outside this Windows packaging change.
+To build locally on Windows, install 64-bit Python 3.11 and Inno Setup 6, then run `build_windows.bat`. It creates `build/installer/MonitoringObjectDetection_Setup.exe`. For a GitHub release, push a semantic-version tag such as `v1.0.0`; GitHub Actions builds the Windows installer and macOS DMG, then attaches both files to the release. The Windows build is standalone. The macOS DMG is the existing source-based package and requires Python 3.9+ on the target Mac; its dependencies are installed on first launch.
+
+### Publish a release
+
+Commit and push the changes to release, then create and push a version tag:
+
+```bash
+git tag -a v1.0.0 -m "Release v1.0.0"
+git push origin v1.0.0
+```
+
+The `v*` tag starts `.github/workflows/release.yml`. The tag's version (without the leading `v`) is used for the Windows installer and versioned macOS DMG filename. After the Windows tests and both platform builds succeed, the workflow creates a GitHub Release with generated release notes and uploads the installers. Tags such as `v1.0.0-rc.1` are marked as prereleases. The standalone **Build Windows installer** and **Build macOS installer** workflows remain available for manual builds. No custom Windows or macOS application icon is currently tracked, so the platform defaults are used.
 
 On a clean Windows 10/11 x64 computer, double-click the downloaded setup file, complete the wizard, and launch the app from Start or the optional desktop shortcut. Uninstall it through Windows **Installed apps**. The application keeps its database, snapshots, videos, Ultralytics settings, and `desktop.log`/`backend.log` files in `%LOCALAPPDATA%\Live Monitoring`, not in the protected installation directory. The installer excludes `.env`, log, and database files and does not contain Telegram credentials. No Windows `.ico` asset currently exists, so Windows uses the default executable and installer icon.
 

@@ -79,6 +79,8 @@ class EventSnapshotTests(unittest.TestCase):
             }
 
         self.assertIn('video_path', columns)
+        with self.assertRaises(sqlite3.ProgrammingError):
+            connection.execute('SELECT 1')
 
     def tearDown(self):
         self.api_video_dir_patch.stop()
