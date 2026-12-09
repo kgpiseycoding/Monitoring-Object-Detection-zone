@@ -39,6 +39,15 @@ binaries = (
     if find_spec('nvidia') is not None
     else []
 )
+try:
+    numpy_core_exceptions = find_spec('numpy._core._exceptions')
+except ModuleNotFoundError:
+    numpy_core_exceptions = None
+numpy_exceptions_module = (
+    'numpy._core._exceptions'
+    if numpy_core_exceptions is not None
+    else 'numpy.core._exceptions'
+)
 
 hiddenimports = (
     collect_submodules('ultralytics')
@@ -47,6 +56,7 @@ hiddenimports = (
         'cv2.data',
         'PySide6.QtMultimedia',
         'PySide6.QtMultimediaWidgets',
+        numpy_exceptions_module,
     ]
 )
 
