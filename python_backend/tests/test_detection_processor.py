@@ -39,22 +39,27 @@ class DetectionProcessorTests(unittest.TestCase):
                     _model_path()
 
     @patch('detection.processor.cv2.CascadeClassifier')
-    @patch('detection.processor.YOLO')
-    def test_warms_model_during_processor_initialization(
+    @patch('detection.processor._select_inference_device', return_value='cpu')
+    @patch('detection.processor._load_yolo')
+    def test_loads_model_lazily(
         self,
-        yolo,
+        load_yolo,
+        select_device,
         cascade_classifier,
     ):
         model = Mock()
-        yolo.return_value = model
+        load_yolo.return_value = model
         cascade_classifier.return_value.empty.return_value = False
 
-        DetectionProcessor()
+        processor = DetectionProcessor()
+        load_yolo.assert_not_called()
 
-        warmup = model.predict.call_args
-        self.assertEqual(warmup.kwargs['imgsz'], 512)
-        self.assertEqual(warmup.kwargs['conf'], 0.25)
-        self.assertEqual(warmup.kwargs['source'].shape, (720, 1280, 3))
+        processor._ensure_model()
+
+        load_yolo.assert_called_once_with(_model_path())
+        select_device.assert_called_once_with()
+        self.assertIs(processor.model, model)
+        self.assertEqual(processor._device, 'cpu')
 
     def test_keeps_detections_from_all_model_classes(self):
         boxes = [

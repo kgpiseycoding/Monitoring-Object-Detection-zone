@@ -69,6 +69,7 @@ jobs:
           $originalPath = $env:PATH
           $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
           $process = Start-Process -FilePath $exe -ArgumentList "--backend" -PassThru
+          $lastHealthError = $null
           try {
             $deadline = (Get-Date).AddMinutes(3)
             $health = $null
@@ -77,15 +78,31 @@ jobs:
               try {
                 $health = Invoke-RestMethod -Uri "http://127.0.0.1:8000/health" -TimeoutSec 2
                 if ($health.status -eq "ok") { break }
-              } catch {}
+              } catch {
+                $lastHealthError = $_.Exception.Message
+              }
               Start-Sleep -Seconds 2
             }
+            $log = Join-Path $env:LIVE_MONITORING_DATA_DIR "backend.log"
             if ($process.HasExited) {
-              $log = Join-Path $env:LIVE_MONITORING_DATA_DIR "backend.log"
               if (Test-Path $log) { Get-Content $log }
               throw "The frozen backend exited before becoming healthy."
             }
             if ($null -eq $health -or $health.status -ne "ok") {
+              if ($lastHealthError) {
+                Write-Host "Last health-check error: $lastHealthError"
+              }
+              if (Test-Path $log) {
+                Write-Host "Backend log:"
+                Get-Content $log -Tail 100
+              } else {
+                Write-Host "Backend log was not created: $log"
+              }
+              $listener = Get-NetTCPConnection -LocalPort 8000 -State Listen -ErrorAction SilentlyContinue
+              if ($listener) {
+                Write-Host "Port 8000 listeners:"
+                $listener | Format-Table -AutoSize | Out-String | Write-Host
+              }
               throw "The frozen backend did not become healthy within three minutes."
             }
           } finally {

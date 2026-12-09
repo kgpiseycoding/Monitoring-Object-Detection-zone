@@ -6,9 +6,6 @@ from pathlib import Path
 
 import cv2
 import numpy as np
-import torch
-
-from ultralytics import YOLO
 
 from zones.geometry import detection_is_in_zone
 
@@ -19,6 +16,8 @@ logger = logging.getLogger(__name__)
 
 
 def _select_inference_device():
+    import torch
+
     if torch.cuda.is_available():
         return 'cuda'
     mps = getattr(torch.backends, 'mps', None)
@@ -27,7 +26,10 @@ def _select_inference_device():
     return 'cpu'
 
 
-_DETECTION_DEVICE = _select_inference_device()
+def _load_yolo(model_path):
+    from ultralytics import YOLO
+
+    return YOLO(model_path)
 
 
 def _model_path():
@@ -60,14 +62,8 @@ class _CameraCapture:
 
 class DetectionProcessor:
     def __init__(self):
-        self.model = YOLO(_model_path())
-        self.model.predict(
-            source=np.zeros((720, 1280, 3), dtype=np.uint8),
-            conf=0.25,
-            imgsz=_DETECTION_IMAGE_SIZE,
-            device=_DETECTION_DEVICE,
-            verbose=False,
-        )
+        self.model = None
+        self._device = None
         cascade_path = (
             cv2.data.haarcascades + 'haarcascade_frontalface_alt2.xml'
         )
@@ -89,6 +85,11 @@ class DetectionProcessor:
         self._capture_lock = threading.Lock()
         self._inference_lock = threading.Lock()
         self._frame_callback = None
+
+    def _ensure_model(self):
+        if self.model is None:
+            self.model = _load_yolo(_model_path())
+            self._device = _select_inference_device()
 
     def set_frame_callback(self, callback):
         self._frame_callback = callback
@@ -156,11 +157,12 @@ class DetectionProcessor:
             raw_frames[camera_id] = frame.copy()
         frame_height, frame_width = frame.shape[:2]
         with self._inference_lock:
+            self._ensure_model()
             results = self.model.predict(
                 source=frame,
                 conf=confidence_threshold,
                 imgsz=_DETECTION_IMAGE_SIZE,
-                device=_DETECTION_DEVICE,
+                device=getattr(self, '_device', None) or 'cpu',
                 verbose=False,
             )
 

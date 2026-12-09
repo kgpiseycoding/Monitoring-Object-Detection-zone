@@ -71,11 +71,13 @@ def _run_backend(data_dir):
     os.environ['YOLO_CONFIG_DIR'] = str(data_dir / 'ultralytics')
     _configure_logging(data_dir, 'backend.log')
     try:
+        logger.info('Loading local API modules.')
         if not getattr(sys, 'frozen', False):
             sys.path.insert(0, str(BACKEND_DIR))
         import uvicorn
         import main as backend_main
 
+        logger.info('Local API modules loaded; starting server.')
         uvicorn.run(
             backend_main.app,
             host='127.0.0.1',
