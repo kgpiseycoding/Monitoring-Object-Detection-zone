@@ -110,6 +110,7 @@ def _is_simple_polygon(coordinates):
     return True
 
 
+
 COCO_CLASSES = [
     'person', 'face', 'bicycle', 'car', 'motorcycle', 'airplane', 'bus',
     'train', 'truck', 'boat', 'traffic light', 'fire hydrant', 'stop sign',
