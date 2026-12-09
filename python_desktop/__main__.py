@@ -109,7 +109,7 @@ def _start_local_api(api_url, data_dir):
     environment['YOLO_CONFIG_DIR'] = str(data_dir / 'ultralytics')
     process = subprocess.Popen(
         _backend_command(),
-        cwd=None if getattr(sys, 'frozen', False) else BACKEND_DIR,
+        cwd=None if getattr(sys, 'frozen', False) else ROOT_DIR,
         env=environment,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
