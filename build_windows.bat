@@ -21,6 +21,9 @@ if defined PYTHON_BUILD_EXE (
     )
 )
 
+"%PYTHON%" -c "import struct,sys; raise SystemExit(0 if sys.version_info[:2] == (3, 11) and struct.calcsize('P') == 8 else 1)"
+if errorlevel 1 goto :python_missing
+
 "%PYTHON%" -m pip install --upgrade pip
 if errorlevel 1 goto :failed
 "%PYTHON%" -m pip install -r python_backend\requirements-windows.txt -r requirements-build.txt
@@ -45,7 +48,7 @@ echo Installer created: %OUTPUT_DIR%\MonitoringObjectDetection_Setup.exe
 exit /b 0
 
 :python_missing
-echo Python 3.11 x64 and the Windows py launcher are required to build the installer.
+echo Python 3.11 x64 is required to build the installer. Check PYTHON_BUILD_EXE or the Windows py launcher.
 exit /b 1
 
 :inno_missing

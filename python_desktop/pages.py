@@ -1,11 +1,14 @@
 import logging
+from datetime import datetime
 from math import isfinite
 from urllib.parse import urlsplit, urlunsplit
 
-from PySide6.QtCore import QSettings, QSize, Qt, Signal
+from PySide6.QtCore import QDate, QPoint, QSettings, QSize, QTimer, Qt, Signal
+from PySide6.QtGui import QColor, QIcon, QPainter, QPixmap
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
+    QDateEdit,
     QDialog,
     QDialogButtonBox,
     QDoubleSpinBox,
@@ -206,18 +209,21 @@ class DashboardPage(QWidget):
             ('People Detected', 'people_detected'),
             ('Vehicles Detected', 'vehicles_detected'),
             ('Detection Zones', 'active_zones'),
-            ('Today Events', 'todays_events'),
         ]
         for index, (title, key) in enumerate(labels):
             card = QFrame()
             card.setStyleSheet(
                 'QFrame {background:#111b2e;border:1px solid #263449;'
-                'border-radius:8px;padding:8px;}'
+                'border-radius:10px;}'
             )
             card_layout = QVBoxLayout(card)
+            card_layout.setContentsMargins(16, 14, 16, 14)
             card_layout.addWidget(QLabel(title))
             value = QLabel(str(stats.get(key, 0)))
-            value.setStyleSheet('font-size:22px;font-weight:700;color:#4ade80;')
+            value.setStyleSheet(
+                'font-size:26px;font-weight:800;color:#60a5fa;'
+                'margin-top:4px;'
+            )
             card_layout.addWidget(value)
             self.metrics.addWidget(card, index // 4, index % 4)
         self.summary.setText(
@@ -405,35 +411,70 @@ class EventsPage(QWidget):
         header.addStretch(1)
         header.addWidget(make_button('Refresh', refresh, 'Refresh events'))
         layout.addLayout(header)
-        filters = QHBoxLayout()
-        filters.addWidget(QLabel('Object'))
+        filter_panel = QFrame()
+        filter_panel.setStyleSheet(
+            'QFrame {background:#101827;border:1px solid #263449;'
+            'border-radius:10px;}'
+        )
+        filters = QGridLayout(filter_panel)
+        filters.setContentsMargins(14, 12, 14, 12)
+        filters.setHorizontalSpacing(10)
+        filters.setVerticalSpacing(8)
+
         self.object_filter = QComboBox()
         self.object_filter.addItem('All objects', None)
         self.object_filter.setMinimumWidth(140)
-        filters.addWidget(self.object_filter)
-        filters.addWidget(QLabel('Camera'))
         self.camera_filter = QComboBox()
         self.camera_filter.addItem('All cameras', None)
         self.camera_filter.setMinimumWidth(160)
-        filters.addWidget(self.camera_filter)
-        filters.addWidget(QLabel('Zone'))
         self.zone_filter = QComboBox()
         self.zone_filter.addItem('All zones', None)
         self.zone_filter.setMinimumWidth(160)
-        filters.addWidget(self.zone_filter)
-        filters.addWidget(QLabel('Event'))
         self.event_type_filter = QComboBox()
         self.event_type_filter.addItem('All events', None)
         self.event_type_filter.setMinimumWidth(130)
-        filters.addWidget(self.event_type_filter)
-        filters.addStretch(1)
+        self.date_filter = QComboBox()
+        self.date_filter.addItem('All dates', 'all')
+        self.date_filter.addItem('Specific date', 'specific')
+        self.date_filter.setMinimumWidth(110)
+        self.date_edit = QDateEdit(QDate.currentDate())
+        self.date_edit.setCalendarPopup(True)
+        self.date_edit.setDisplayFormat('yyyy-MM-dd')
+        self.date_edit.setMinimumWidth(130)
+        self.date_edit.setVisible(False)
+
+        filters.addWidget(QLabel('Object'), 0, 0)
+        filters.addWidget(self.object_filter, 1, 0)
+        filters.addWidget(QLabel('Camera'), 0, 1)
+        filters.addWidget(self.camera_filter, 1, 1)
+        filters.addWidget(QLabel('Zone'), 0, 2)
+        filters.addWidget(self.zone_filter, 1, 2)
+        filters.addWidget(QLabel('Event'), 0, 3)
+        filters.addWidget(self.event_type_filter, 1, 3)
+        filters.addWidget(QLabel('Date'), 0, 4)
+        filters.addWidget(self.date_filter, 1, 4)
+        filters.addWidget(self.date_edit, 1, 5)
+        filters.addWidget(make_button(
+            'Clear',
+            self.clear_filters,
+            'Clear all event filters',
+        ), 1, 6)
+
         self.event_count = QLabel('Showing 0 of 0 events')
-        filters.addWidget(self.event_count)
-        layout.addLayout(filters)
+        self.event_count.setStyleSheet(
+            'color:#94a3b8;font-size:12px;font-weight:600;'
+        )
+        filters.addWidget(self.event_count, 0, 6)
+        for column in range(6):
+            filters.setColumnStretch(column, 1)
+        layout.addWidget(filter_panel)
         self.object_filter.currentIndexChanged.connect(self._render_events)
         self.camera_filter.currentIndexChanged.connect(self._render_events)
         self.zone_filter.currentIndexChanged.connect(self._render_events)
         self.event_type_filter.currentIndexChanged.connect(self._render_events)
+        self.date_filter.currentIndexChanged.connect(self._render_events)
+        self.date_filter.currentIndexChanged.connect(self._date_filter_changed)
+        self.date_edit.dateChanged.connect(self._render_events)
         self.table = QTableWidget(0, 8)
         self.table.setHorizontalHeaderLabels(
             [
@@ -460,7 +501,10 @@ class EventsPage(QWidget):
         self.visible_events = []
 
     def set_events(self, events):
-        self.events = list(events)
+        events = list(events)
+        if events == self.events:
+            return
+        self.events = events
         self._set_filter_options(
             self.object_filter,
             'All objects',
@@ -528,11 +572,44 @@ class EventsPage(QWidget):
         combo.setCurrentIndex(max(0, selected_index))
         combo.blockSignals(False)
 
+    def _date_filter_changed(self, _index=None):
+        specific_date = self.date_filter.currentData() == 'specific'
+        self.date_edit.setVisible(specific_date)
+        self._render_events()
+
+    def clear_filters(self):
+        self.object_filter.setCurrentIndex(0)
+        self.camera_filter.setCurrentIndex(0)
+        self.zone_filter.setCurrentIndex(0)
+        self.event_type_filter.setCurrentIndex(0)
+        self.date_filter.setCurrentIndex(0)
+
     def _render_events(self, _index=None):
         selected_object = self.object_filter.currentData()
         selected_camera = self.camera_filter.currentData()
         selected_zone = self.zone_filter.currentData()
         selected_type = self.event_type_filter.currentData()
+        selected_date = self.date_filter.currentData()
+        now = datetime.now().astimezone()
+
+        def event_date_matches(event):
+            if selected_date == 'all':
+                return True
+            timestamp = event.get('timestamp')
+            if not timestamp:
+                return False
+            try:
+                parsed = datetime.fromisoformat(str(timestamp).replace('Z', '+00:00'))
+                if parsed.tzinfo is None:
+                    parsed = parsed.replace(tzinfo=now.tzinfo)
+                event_date = parsed.astimezone(now.tzinfo).date()
+            except (TypeError, ValueError):
+                return False
+            selected_qdate = self.date_edit.date()
+            return event_date.isoformat() == (
+                f'{selected_qdate.year():04d}-{selected_qdate.month():02d}-{selected_qdate.day():02d}'
+            )
+
         self.visible_events = [
             event for event in self.events
             if (
@@ -555,10 +632,17 @@ class EventsPage(QWidget):
                 selected_type is None
                 or str(event.get('event_type') or '').upper() == selected_type
             )
+            and event_date_matches(event)
         ]
-        self.event_count.setText(
-            f'Showing {len(self.visible_events)} of {len(self.events)} events',
+        count_text = (
+            f'Showing {len(self.visible_events)} of {len(self.events)} events'
         )
+        if selected_date == 'specific':
+            selected_qdate = self.date_edit.date()
+            count_text += (
+                f' | Date: {selected_qdate.toString("yyyy-MM-dd")}'
+            )
+        self.event_count.setText(count_text)
         for row in range(self.table.rowCount()):
             widget = self.table.cellWidget(row, 7)
             if widget is not None:
@@ -946,12 +1030,20 @@ class LivePage(QWidget):
     camera_action = Signal(dict)
     test_sound = Signal()
 
-    def __init__(self, open_event, refresh, parent=None):
+    def __init__(self, open_event, refresh, parent=None, api=None):
         super().__init__(parent)
         self.open_event = open_event
         self.refresh = refresh
+        self.api = api
         self.paused = False
         self.columns = 2
+        self._snapshot_cache = {}
+        self._no_snapshot_pixmap = self._make_snapshot_placeholder(
+            'No snapshot'
+        )
+        self._snapshot_error_pixmap = self._make_snapshot_placeholder(
+            'Image unavailable'
+        )
         layout = QVBoxLayout(self)
         header = QHBoxLayout()
         title = QLabel('Live Monitoring')
@@ -961,7 +1053,12 @@ class LivePage(QWidget):
         self.status = QLabel('Connecting to streams…')
         header.addWidget(self.status)
         self.views = QComboBox()
-        self.views.addItems(['1 view', '4 views', '9 views', '16 views'])
+        self.views.addItems([
+            '1 column',
+            '2 columns',
+            '3 columns',
+            '4 columns',
+        ])
         self.views.setCurrentIndex(1)
         self.views.currentIndexChanged.connect(self._set_columns)
         header.addWidget(self.views)
@@ -972,24 +1069,66 @@ class LivePage(QWidget):
         header.addWidget(make_button('Test Sound', self.test_sound.emit))
         header.addWidget(make_button('Refresh', self.refresh, 'Refresh cameras'))
         layout.addLayout(header)
-        content = QHBoxLayout()
+
+        self.content_splitter = QSplitter(Qt.Orientation.Vertical)
+        self.content_splitter.setChildrenCollapsible(False)
         self.video_area = QScrollArea()
         self.video_area.setWidgetResizable(True)
+        self.video_area.setMinimumHeight(220)
         self.video_widget = QWidget()
         self.video_grid = QGridLayout(self.video_widget)
+        self.video_grid.setContentsMargins(2, 2, 2, 2)
+        self.video_grid.setSpacing(12)
         self.video_area.setWidget(self.video_widget)
-        content.addWidget(self.video_area, 3)
-        side = QVBoxLayout()
-        side.addWidget(QLabel('Detection Events'))
+        self.content_splitter.addWidget(self.video_area)
+
+        events_panel = QFrame()
+        events_panel.setStyleSheet(
+            'QFrame {background:#101827;border:1px solid #263449;'
+            'border-radius:10px;}'
+        )
+        events_layout = QVBoxLayout(events_panel)
+        events_layout.setContentsMargins(12, 8, 12, 10)
+        events_layout.setSpacing(6)
+        events_header = QHBoxLayout()
+        events_title = QLabel('Recent activity')
+        events_title.setStyleSheet('font-size:14px;font-weight:700;')
+        events_header.addWidget(events_title)
+        events_header.addStretch(1)
+        self.events_summary = QLabel('0 events')
+        self.events_summary.setStyleSheet('color:#94a3b8;font-size:12px;')
+        events_header.addWidget(self.events_summary)
+        events_layout.addLayout(events_header)
         self.events = QListWidget()
+        self.events.setObjectName('liveEvents')
+        self.events.setIconSize(QSize(40, 28))
+        self.events.setWordWrap(False)
+        self.events.setVerticalScrollMode(
+            QListWidget.ScrollMode.ScrollPerPixel
+        )
+        self.events.verticalScrollBar().valueChanged.connect(
+            self._schedule_visible_snapshot_load
+        )
         self.events.itemDoubleClicked.connect(
             lambda item: self.open_event(item.data(Qt.ItemDataRole.UserRole)),
         )
-        side.addWidget(self.events, 1)
-        content.addLayout(side, 1)
-        layout.addLayout(content, 1)
+        events_layout.addWidget(self.events)
+        self.content_splitter.addWidget(events_panel)
+        self.content_splitter.setHandleWidth(6)
+        self.content_splitter.setStyleSheet(
+            'QSplitter::handle {background:#263449;}'
+            'QSplitter::handle:hover {background:#60a5fa;}'
+        )
+        self.content_splitter.setStretchFactor(0, 4)
+        self.content_splitter.setStretchFactor(1, 1)
+        self.content_splitter.setSizes([390, 240])
+        layout.addWidget(self.content_splitter, 1)
         self._camera_widgets = {}
         self._cameras = []
+        self._event_items_by_id = {}
+        self._empty_events_item = None
+        self._snapshot_update_scheduled = False
+        self._snapshot_loaded_role = int(Qt.ItemDataRole.UserRole) + 1
 
     def set_cameras(self, cameras):
         self._cameras = list(cameras)
@@ -1000,12 +1139,21 @@ class LivePage(QWidget):
         for index, camera in enumerate(cameras):
             camera_id = camera['id']
             if camera_id not in self._camera_widgets:
-                wrapper = QWidget()
+                wrapper = QFrame()
+                wrapper.setObjectName('cameraCard')
+                wrapper.setStyleSheet(
+                    'QFrame#cameraCard {background:#101827;'
+                    'border:1px solid #263449;border-radius:10px;}'
+                )
                 card_layout = QVBoxLayout(wrapper)
+                card_layout.setContentsMargins(10, 8, 10, 8)
+                card_layout.setSpacing(6)
                 header = QHBoxLayout()
                 name = QLabel(camera['name'])
+                name.setStyleSheet('font-weight:700;')
                 header.addWidget(name)
                 state = QLabel(camera.get('status', 'offline').upper())
+                state.setStyleSheet('color:#94a3b8;font-size:11px;')
                 header.addWidget(state)
                 header.addStretch(1)
                 button = make_button(
@@ -1075,15 +1223,194 @@ class LivePage(QWidget):
             else message or 'Live stream disconnected',
         )
 
+    def showEvent(self, event):
+        super().showEvent(event)
+        self._schedule_visible_snapshot_load()
+
     def set_events(self, events):
-        self.events.clear()
-        for event in events[:50]:
-            item = QListWidgetItem(
-                f"{event.get('object_name')} {event.get('event_type')} · "
-                f"{event.get('camera_name')} · #{event.get('id')}"
+        incoming_events = [
+            event for event in events
+            if event.get('id') is not None
+        ]
+        if not incoming_events and not self._event_items_by_id:
+            if self._empty_events_item is None:
+                self._empty_events_item = QListWidgetItem('No events recorded')
+                self._empty_events_item.setFlags(Qt.ItemFlag.NoItemFlags)
+                self.events.addItem(self._empty_events_item)
+            self.events_summary.setText('0 events')
+            return
+
+        known_ids = set(self._event_items_by_id)
+        oldest_known_id = min(known_ids) if known_ids else None
+        new_events = [
+            event for event in incoming_events
+            if event['id'] not in known_ids
+        ]
+
+        if oldest_known_id is not None and any(
+            event['id'] < oldest_known_id for event in new_events
+        ):
+            self.events.clear()
+            self._event_items_by_id.clear()
+            self._empty_events_item = None
+            new_events = sorted(
+                incoming_events,
+                key=lambda event: event['id'],
+                reverse=True,
             )
-            item.setData(Qt.ItemDataRole.UserRole, event)
+            insert_at_front = False
+        else:
+            insert_at_front = bool(known_ids)
+
+        if new_events and self._empty_events_item is not None:
+            self.events.takeItem(self.events.row(self._empty_events_item))
+            self._empty_events_item = None
+
+        if insert_at_front:
+            new_events.reverse()
+            for event in new_events:
+                self._add_event_item(event, insert_at_front=True)
+        else:
+            for event in new_events:
+                self._add_event_item(event)
+
+        for event in incoming_events:
+            item = self._event_items_by_id.get(event['id'])
+            if (
+                item is not None
+                and item.data(Qt.ItemDataRole.UserRole) != event
+            ):
+                item.setData(Qt.ItemDataRole.UserRole, event)
+
+        self.events_summary.setText(
+            f'All {len(self._event_items_by_id):,} events'
+        )
+        self._schedule_visible_snapshot_load()
+
+    def _add_event_item(self, event, insert_at_front=False):
+        object_name = str(event.get('object_name') or 'Unknown object')
+        event_type = str(event.get('event_type') or 'Event').upper()
+        camera_name = str(event.get('camera_name') or 'Unknown camera')
+        timestamp = str(event.get('timestamp') or '')
+        event_id = event['id']
+        text = (
+            f'{self._event_time_label(timestamp)}  |  {object_name.title()} '
+            f'{event_type}  |  {camera_name}  |  #{event_id}'
+        )
+        tooltip = (
+            f'{object_name.title()} {event_type}\n'
+            f'Camera: {camera_name}\nTime: {timestamp or "Unknown"}'
+        )
+        item = QListWidgetItem(QIcon(self._no_snapshot_pixmap), text)
+        item.setSizeHint(QSize(600, 36))
+        item.setToolTip(tooltip)
+        item.setData(Qt.ItemDataRole.UserRole, event)
+        if insert_at_front:
+            self.events.insertItem(0, item)
+        else:
             self.events.addItem(item)
+        self._event_items_by_id[event_id] = item
+
+    def _schedule_visible_snapshot_load(self, _value=None):
+        if self._snapshot_update_scheduled:
+            return
+        self._snapshot_update_scheduled = True
+        QTimer.singleShot(0, self._load_visible_snapshots)
+
+    def _load_visible_snapshots(self):
+        self._snapshot_update_scheduled = False
+        if not self.events.count() or not self.events.isVisible():
+            return
+
+        first = self.events.indexAt(QPoint(10, 5))
+        last = self.events.indexAt(
+            QPoint(10, max(5, self.events.viewport().height() - 2))
+        )
+        if not first.isValid():
+            return
+        start = first.row()
+        end = last.row() if last.isValid() else start + 5
+        end = min(self.events.count() - 1, end + 2)
+        for row in range(start, end + 1):
+            item = self.events.item(row)
+            if item.data(self._snapshot_loaded_role):
+                continue
+            event = item.data(Qt.ItemDataRole.UserRole)
+            pixmap, snapshot_error = self._snapshot_for_event(event)
+            item.setIcon(QIcon(pixmap))
+            item.setData(self._snapshot_loaded_role, True)
+            if snapshot_error:
+                item.setToolTip(f'{item.toolTip()}\n{snapshot_error}')
+
+    @staticmethod
+    def _event_time_label(timestamp):
+        try:
+            return datetime.fromisoformat(
+                timestamp.replace('Z', '+00:00')
+            ).astimezone().strftime('%H:%M:%S')
+        except ValueError:
+            return timestamp
+
+    @staticmethod
+    def _make_snapshot_placeholder(label):
+        pixmap = QPixmap(72, 50)
+        pixmap.fill(QColor('#172338'))
+        painter = QPainter(pixmap)
+        painter.setPen(QColor('#94a3b8'))
+        painter.drawText(
+            pixmap.rect(),
+            Qt.AlignmentFlag.AlignCenter,
+            label,
+        )
+        painter.end()
+        return pixmap
+
+    def _snapshot_for_event(self, event):
+        event_id = event.get('id')
+        snapshot_path = event.get('snapshot_path')
+        if not self.api or event_id is None or not snapshot_path:
+            return self._no_snapshot_pixmap, 'No snapshot was saved'
+
+        cache_key = (self.api.base_url, event_id)
+        if cache_key not in self._snapshot_cache:
+            try:
+                image_data = self.api.snapshot(event_id)
+                if not image_data:
+                    self._snapshot_cache[cache_key] = (
+                        self._no_snapshot_pixmap,
+                        'No snapshot was saved',
+                    )
+                else:
+                    pixmap = QPixmap()
+                    if not pixmap.loadFromData(image_data):
+                        self._snapshot_cache[cache_key] = (
+                            self._snapshot_error_pixmap,
+                            'Snapshot image could not be decoded',
+                        )
+                    else:
+                        self._snapshot_cache[cache_key] = (
+                            pixmap.scaled(
+                                QSize(72, 50),
+                                Qt.AspectRatioMode.KeepAspectRatio,
+                                Qt.TransformationMode.SmoothTransformation,
+                            ),
+                            None,
+                        )
+            except RuntimeError as error:
+                logger.warning(
+                    'Unable to load snapshot for event %s: %s',
+                    event_id,
+                    error,
+                )
+                self._snapshot_cache[cache_key] = (
+                    self._snapshot_error_pixmap,
+                    f'Could not load snapshot: {error}',
+                )
+
+        if len(self._snapshot_cache) > 100:
+            oldest_key = next(iter(self._snapshot_cache))
+            del self._snapshot_cache[oldest_key]
+        return self._snapshot_cache[cache_key]
 
 
 class ZoneSettingsDialog(QDialog):

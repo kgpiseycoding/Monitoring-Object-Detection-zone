@@ -1,10 +1,11 @@
 import os
 import unittest
+from datetime import datetime, timedelta
 from unittest.mock import patch
 
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 
-from PySide6.QtCore import QBuffer, QIODevice, QObject, Signal
+from PySide6.QtCore import QBuffer, QDate, QIODevice, QObject, Qt, Signal
 from PySide6.QtGui import QImage
 from PySide6.QtWidgets import QApplication, QLabel, QPushButton
 
@@ -158,6 +159,15 @@ class DesktopWindowTests(unittest.TestCase):
                     ],
                 )
                 self.assertEqual(window.camera_page.table.rowCount(), 1)
+                self.assertEqual(window.events_page.table.rowCount(), 0)
+                with patch('python_desktop.window.base64.b64decode') as decode:
+                    window._on_monitoring_message({
+                        'type': 'frame',
+                        'camera_id': 1,
+                        'frame': 'base64-frame',
+                    })
+                    decode.assert_not_called()
+                window.navigation.setCurrentRow(4)
                 self.assertEqual(window.events_page.table.rowCount(), 1)
                 window.refresh_data(silent=True)
                 window.close()
@@ -269,7 +279,10 @@ class DesktopWindowTests(unittest.TestCase):
 
         self.assertEqual(page.table.rowCount(), 1)
         self.assertEqual(page.visible_events[0]['id'], 1)
-        self.assertEqual(page.event_count.text(), 'Showing 1 of 4 events')
+        self.assertTrue(page.event_count.text().startswith(
+            'Showing 1 of 4 events'
+        ))
+        self.assertIn('Showing 1 of 4 events', page.event_count.text())
         page._open_row(0, 0)
         self.assertEqual(opened_events, [page.visible_events[0]])
         page.close()
@@ -300,7 +313,30 @@ class DesktopWindowTests(unittest.TestCase):
         )
 
         self.assertEqual([event['id'] for event in page.visible_events], [30])
-        self.assertEqual(page.event_count.text(), 'Showing 1 of 2 events')
+        self.assertTrue(page.event_count.text().startswith(
+            'Showing 1 of 2 events'
+        ))
+        page.close()
+
+    def test_events_page_filters_by_specific_date(self):
+        page = EventsPage(_FakeApi(), lambda _event: None, lambda: None)
+        now = datetime.now()
+        yesterday = now - timedelta(days=1)
+        page.set_events([
+            {'id': 40, 'object_name': 'person', 'event_type': 'ENTER',
+             'camera_name': 'Front', 'zone_id': 1, 'timestamp':
+             now.isoformat()},
+            {'id': 41, 'object_name': 'person', 'event_type': 'ENTER',
+             'camera_name': 'Front', 'zone_id': 1, 'timestamp':
+             yesterday.isoformat()},
+        ])
+
+        page.date_filter.setCurrentIndex(page.date_filter.findData('specific'))
+        page.date_edit.setDate(
+            QDate(now.year, now.month, now.day)
+        )
+        self.assertEqual([event['id'] for event in page.visible_events], [40])
+        self.assertIn('Date:', page.event_count.text())
         page.close()
 
     def test_event_filter_rebinds_video_buttons_to_visible_camera(self):
@@ -427,6 +463,69 @@ class DesktopWindowTests(unittest.TestCase):
         self.assertEqual(canvas.minimumHeight(), 280)
         page.views.setCurrentIndex(0)
         self.assertEqual(canvas.minimumHeight(), 380)
+        page.close()
+
+    def test_live_page_scrolls_all_events_with_lazy_snapshot_images(self):
+        image = QImage(60, 40, QImage.Format.Format_RGB32)
+        image.fill(0xFF336699)
+        image_buffer = QBuffer()
+        image_buffer.open(QIODevice.OpenModeFlag.WriteOnly)
+        image.save(image_buffer, 'PNG')
+        snapshot_bytes = bytes(image_buffer.data())
+
+        class _SnapshotApi:
+            base_url = 'http://localhost'
+
+            def __init__(self):
+                self.requested_ids = []
+
+            def snapshot(self, event_id):
+                self.requested_ids.append(event_id)
+                return snapshot_bytes
+
+        api = _SnapshotApi()
+        opened_events = []
+        page = LivePage(opened_events.append, lambda: None, api=api)
+        page.resize(1000, 700)
+        events = [
+            {
+                'id': event_id,
+                'object_name': 'person',
+                'event_type': 'ENTER',
+                'camera_name': 'Entrance camera',
+                'timestamp': '2026-12-10T12:00:00',
+                'snapshot_path': f'event_{event_id}.jpg',
+            }
+            for event_id in range(100, 0, -1)
+        ]
+
+        page.set_events(events)
+        page.show()
+
+        self.assertEqual(
+            page.content_splitter.orientation(),
+            Qt.Orientation.Vertical,
+        )
+        self.assertEqual(page.events.count(), 100)
+        self.assertEqual(page.events_summary.text(), 'All 100 events')
+        self.assertEqual(
+            page.events.item(0).text(),
+            '12:00:00  |  Person ENTER  |  Entrance camera  |  #100',
+        )
+        self.application.processEvents()
+        self.assertIn(100, api.requested_ids)
+        self.assertLess(len(api.requested_ids), len(events))
+        self.assertFalse(page.events.item(0).icon().isNull())
+        page.events.verticalScrollBar().setValue(
+            page.events.verticalScrollBar().maximum()
+        )
+        self.application.processEvents()
+        self.assertIn(1, api.requested_ids)
+        page.set_events(events)
+        self.application.processEvents()
+        self.assertEqual(len(api.requested_ids), len(set(api.requested_ids)))
+        page.events.itemDoubleClicked.emit(page.events.item(0))
+        self.assertEqual(opened_events, [events[0]])
         page.close()
 
     def test_camera_table_masks_password_and_keeps_action_labels_visible(self):

@@ -70,13 +70,17 @@ class MainWindow(QMainWindow):
         sidebar.setObjectName('sidebar')
         sidebar.setFixedWidth(230)
         sidebar_layout = QVBoxLayout(sidebar)
+        sidebar_layout.setContentsMargins(0, 0, 0, 12)
+        sidebar_layout.setSpacing(8)
         brand = QLabel('LIVE\nMONITORING')
-        brand.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        brand.setAlignment(Qt.AlignmentFlag.AlignLeft)
         brand.setStyleSheet(
-            'font-size:17px;font-weight:800;color:#60a5fa;padding:18px 4px;',
+            'font-size:17px;font-weight:800;color:#60a5fa;'
+            'padding:18px 20px 14px 20px;',
         )
         sidebar_layout.addWidget(brand)
         self.navigation = QListWidget()
+        self.navigation.setObjectName('navigation')
         for label in NAV_ITEMS:
             self.navigation.addItem(QListWidgetItem(label))
         self.navigation.setCurrentRow(0)
@@ -93,6 +97,7 @@ class MainWindow(QMainWindow):
         self.live_page = LivePage(
             self.open_event,
             self.refresh_data,
+            api=self.api,
         )
         self.camera_page = CamerasPage(self.api, self.refresh_data)
         self.zone_page = ZonesPage(self.api, self.refresh_data)
@@ -115,6 +120,10 @@ class MainWindow(QMainWindow):
         ]
         for page in self.pages_list:
             self.pages.addWidget(page)
+            page_layout = page.layout()
+            if page_layout is not None:
+                page_layout.setContentsMargins(24, 20, 24, 20)
+                page_layout.setSpacing(16)
         self.live_page.camera_action.connect(self._toggle_camera)
         self.live_page.test_sound.connect(self.detection_sound.play)
         self.zone_page.camera_action.connect(self._toggle_camera)
@@ -125,8 +134,16 @@ class MainWindow(QMainWindow):
     def _select_page(self, index):
         if 0 <= index < self.pages.count():
             self.pages.setCurrentIndex(index)
-            if index == 1:
+            if index == 0:
+                self.dashboard_page.set_data(self.stats, self.events)
+            elif index == 1:
                 self.live_page.set_events(self.events)
+            elif index == 4:
+                self.events_page.set_events(self.events)
+            elif index == 5:
+                self.statistics_page.set_data(self.stats, self.events)
+            elif index == 6:
+                self.settings_page.set_data(self.app_settings)
 
     def _open_streams(self):
         self._stop_streams()
@@ -165,14 +182,20 @@ class MainWindow(QMainWindow):
             )
             self.stats = data['statistics']
             self.app_settings = data['settings']
-            self.dashboard_page.set_data(self.stats, self.events)
             self.live_page.set_cameras(self.cameras)
-            self.live_page.set_events(self.events)
             self.camera_page.set_cameras(self.cameras)
             self.zone_page.set_data(self.cameras, self.zones)
-            self.events_page.set_events(self.events)
-            self.statistics_page.set_data(self.stats, self.events)
-            self.settings_page.set_data(self.app_settings)
+            current_index = self.pages.currentIndex()
+            if current_index == 0:
+                self.dashboard_page.set_data(self.stats, self.events)
+            elif current_index == 1:
+                self.live_page.set_events(self.events)
+            elif current_index == 4:
+                self.events_page.set_events(self.events)
+            elif current_index == 5:
+                self.statistics_page.set_data(self.stats, self.events)
+            elif current_index == 6:
+                self.settings_page.set_data(self.app_settings)
             self.connection_status.setText('API connected')
             self.statusBar().showMessage('Dashboard refreshed', 3000)
         except Exception as error:
@@ -192,17 +215,22 @@ class MainWindow(QMainWindow):
     def _on_monitoring_message(self, payload):
         kind = payload.get('type')
         if kind == 'frame' and payload.get('frame'):
+            current_index = self.pages.currentIndex()
+            if current_index not in {1, 3}:
+                return
             try:
                 image_data = base64.b64decode(payload['frame'], validate=True)
             except (ValueError, TypeError):
                 return
             camera_id = payload.get('camera_id')
-            self.live_page.set_frame(
-                camera_id,
-                image_data,
-                payload.get('detections'),
-            )
-            self.zone_page.set_frame(camera_id, image_data)
+            if current_index == 1:
+                self.live_page.set_frame(
+                    camera_id,
+                    image_data,
+                    payload.get('detections'),
+                )
+            else:
+                self.zone_page.set_frame(camera_id, image_data)
         elif kind == 'detection_captured':
             if self.app_settings.get('alert_notifications', True):
                 self.detection_sound.play()
@@ -210,20 +238,25 @@ class MainWindow(QMainWindow):
     def _on_event_message(self, payload):
         if not payload.get('id'):
             return
-        self.events = sorted(
-            [
-                payload,
-                *[
-                    event for event in self.events
-                    if event.get('id') != payload['id']
-                ],
-            ][:500],
-            key=lambda event: event.get('timestamp') or '',
-            reverse=True,
+        self.events = [
+            event for event in self.events
+            if event.get('id') != payload['id']
+        ]
+        timestamp = payload.get('timestamp') or ''
+        insert_at = next(
+            (
+                index
+                for index, event in enumerate(self.events)
+                if (event.get('timestamp') or '') <= timestamp
+            ),
+            len(self.events),
         )
-        self.live_page.set_events(self.events)
-        self.dashboard_page.set_data(self.stats, self.events)
-        self.events_page.set_events(self.events)
+        self.events.insert(insert_at, payload)
+        del self.events[500:]
+        if self.pages.currentIndex() == 1:
+            self.live_page.set_events(self.events)
+        elif self.pages.currentIndex() == 0:
+            self.dashboard_page.set_data(self.stats, self.events)
 
     def _on_monitoring_connection(self, connected, message):
         self.live_page.set_stream_status(connected, message)
