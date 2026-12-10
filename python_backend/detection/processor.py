@@ -103,6 +103,12 @@ class DetectionProcessor:
         frame = getattr(self, '_processed_raw_frames', {}).get(camera_id)
         return frame.copy() if frame is not None else None
 
+    def latest_frame(self, camera_id):
+        with self._capture_lock:
+            entry = self._captures.get(camera_id)
+            frame = entry.latest_frame if entry is not None else None
+            return frame.copy() if frame is not None else None
+
     @staticmethod
     def _person_for_face(face_bbox, detections):
         x1, y1, x2, y2 = face_bbox
@@ -324,52 +330,7 @@ class DetectionProcessor:
                 and detection_is_in_zone(detection, zone)
                 for zone in zones or []
             )
-            x1, y1, x2, y2 = map(int, detection['bbox'])
-            color = (74, 222, 128)
-            label = detection['object_name']
-            if detection['object_name'] != 'face':
-                label += f" {detection['confidence'] * 100:.0f}%"
-            cv2.rectangle(frame, (x1, y1), (x2, y2), color, 2)
-            cv2.putText(
-                frame,
-                label,
-                (x1, max(y1 - 8, 18)),
-                cv2.FONT_HERSHEY_SIMPLEX,
-                0.55,
-                color,
-                2,
-                cv2.LINE_AA,
-            )
-
-        for zone in zones or []:
-            if not zone.get('enabled', True):
-                continue
-            coordinates = zone.get('coordinates', [])
-            points = _zone_points(coordinates, zone.get('zone_type', 'rectangle'))
-            if len(points) < 3:
-                continue
-            pixels = [
-                (round(x * (frame_width - 1)), round(y * (frame_height - 1)))
-                for x, y in points
-            ]
-            color = _zone_color(zone.get('color', '#4ADE80'))
-            cv2.polylines(
-                frame,
-                [np.array(pixels, dtype=np.int32)],
-                True,
-                color,
-                2,
-            )
-            cv2.putText(
-                frame,
-                zone.get('name', 'Zone'),
-                pixels[0],
-                cv2.FONT_HERSHEY_SIMPLEX,
-                0.6,
-                color,
-                2,
-                cv2.LINE_AA,
-            )
+        annotate_frame(frame, detections, zones)
 
         encoded, jpeg = cv2.imencode(
             '.jpg',
@@ -497,6 +458,58 @@ def _zone_points(coordinates, zone_type):
     if zone_type == 'polygon' and len(coordinates) >= 6 and len(coordinates) % 2 == 0:
         return list(zip(coordinates[::2], coordinates[1::2]))
     return []
+
+
+def annotate_frame(frame, detections, zones):
+    frame_height, frame_width = frame.shape[:2]
+    for detection in detections:
+        x1, y1, x2, y2 = map(int, detection['bbox'])
+        color = (74, 222, 128)
+        label = detection['object_name']
+        if detection['object_name'] != 'face':
+            label += f" {detection['confidence'] * 100:.0f}%"
+        cv2.rectangle(frame, (x1, y1), (x2, y2), color, 2)
+        cv2.putText(
+            frame,
+            label,
+            (x1, max(y1 - 8, 18)),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            0.55,
+            color,
+            2,
+            cv2.LINE_AA,
+        )
+
+    for zone in zones or []:
+        if not zone.get('enabled', True):
+            continue
+        coordinates = zone.get('coordinates', [])
+        points = _zone_points(coordinates, zone.get('zone_type', 'rectangle'))
+        if len(points) < 3:
+            continue
+        pixels = [
+            (round(x * (frame_width - 1)), round(y * (frame_height - 1)))
+            for x, y in points
+        ]
+        color = _zone_color(zone.get('color', '#4ADE80'))
+        cv2.polylines(
+            frame,
+            [np.array(pixels, dtype=np.int32)],
+            True,
+            color,
+            2,
+        )
+        cv2.putText(
+            frame,
+            zone.get('name', 'Zone'),
+            pixels[0],
+            cv2.FONT_HERSHEY_SIMPLEX,
+            0.6,
+            color,
+            2,
+            cv2.LINE_AA,
+        )
+    return frame
 
 
 def _deduplicate_face_boxes(boxes):

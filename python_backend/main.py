@@ -16,7 +16,7 @@ from api.routes import router as api_router
 from camera.manager import CameraManager
 from config.settings import API_HOST, API_PORT
 from database.db import init_db
-from detection.processor import DetectionProcessor
+from detection.processor import DetectionProcessor, annotate_frame
 from events.store import EventStore
 from events.visits import ZoneVisitManager
 from notifications.telegram import (
@@ -52,11 +52,13 @@ processor.set_frame_callback(zone_visit_manager.record_camera_frame)
 zone_manager = ZoneManager()
 telegram_notifier = TelegramNotifier()
 connected_clients = {'monitoring': set(), 'events': set()}
+latest_monitoring_state = {}
 telegram_photo_queue = TelegramMediaQueue()
 telegram_workers = []
 logger = logging.getLogger(__name__)
 TELEGRAM_SEND_INTERVAL_SECONDS = 1
 DETECTION_LOOP_INTERVAL_SECONDS = 0.2
+LIVE_FRAME_INTERVAL_SECONDS = 0.08
 
 
 @app.on_event('startup')
@@ -67,6 +69,7 @@ async def startup_event():
         asyncio.create_task(telegram_sender_worker())
     )
     asyncio.create_task(background_detection_loop())
+    asyncio.create_task(background_monitoring_stream_loop())
 
 
 async def telegram_sender_worker():
@@ -156,6 +159,7 @@ async def background_detection_loop():
                 if camera['id'] not in connected_camera_ids:
                     processor.release(camera['id'])
                     tracker.reset_camera(camera['id'])
+                    latest_monitoring_state.pop(camera['id'], None)
                     closed_events, media = zone_visit_manager.close_camera(
                         camera['id']
                     )
@@ -176,6 +180,11 @@ async def background_detection_loop():
                     detections,
                     camera_id=camera['id'],
                 )
+                latest_monitoring_state[camera['id']] = {
+                    'camera_name': camera['name'],
+                    'detections': tracked,
+                    'zones': camera_zones,
+                }
                 snapshot_frame = processor.raw_frame_for_last_detection(
                     camera['id'],
                 )
@@ -187,30 +196,6 @@ async def background_detection_loop():
                     if frame
                     else None
                 )
-                if connected_clients['monitoring']:
-                    frame_payload = {
-                        'type': 'frame',
-                        'camera_id': camera['id'],
-                        'camera_name': camera['name'],
-                        'detections': [
-                            {
-                                key: value
-                                for key, value in item.items()
-                                if not key.startswith('_')
-                            }
-                            for item in tracked
-                        ],
-                        'frame': (
-                            base64.b64encode(frame).decode('ascii')
-                            if frame
-                            else None
-                        ),
-                    }
-                    for ws in tuple(connected_clients['monitoring']):
-                        try:
-                            await ws.send_json(frame_payload)
-                        except Exception:
-                            connected_clients['monitoring'].discard(ws)
                 if not settings['restricted_zone_protection']:
                     closed_events, media = zone_visit_manager.close_camera(
                         camera['id']
@@ -238,6 +223,72 @@ async def background_detection_loop():
                 - (time.monotonic() - loop_started_at),
             )
         )
+
+
+async def background_monitoring_stream_loop():
+    while True:
+        loop_started_at = time.monotonic()
+        if connected_clients['monitoring']:
+            for camera_id, state in tuple(latest_monitoring_state.items()):
+                try:
+                    frame_image = processor.latest_frame(camera_id)
+                    if frame_image is None:
+                        continue
+                    frame_payload = await asyncio.to_thread(
+                        _monitoring_frame_payload,
+                        camera_id,
+                        state,
+                        frame_image,
+                    )
+                    if frame_payload is None:
+                        continue
+                except Exception:
+                    logger.exception(
+                        'Could not prepare a live frame for camera %s.',
+                        camera_id,
+                    )
+                    continue
+                for ws in tuple(connected_clients['monitoring']):
+                    try:
+                        await ws.send_json(frame_payload)
+                    except Exception:
+                        connected_clients['monitoring'].discard(ws)
+        await asyncio.sleep(
+            max(
+                0.0,
+                LIVE_FRAME_INTERVAL_SECONDS
+                - (time.monotonic() - loop_started_at),
+            )
+        )
+
+
+def _monitoring_frame_payload(camera_id, state, frame_image):
+    annotate_frame(
+        frame_image,
+        state['detections'],
+        state['zones'],
+    )
+    encoded, frame = cv2.imencode(
+        '.jpg',
+        frame_image,
+        [int(cv2.IMWRITE_JPEG_QUALITY), 65],
+    )
+    if not encoded:
+        return None
+    return {
+        'type': 'frame',
+        'camera_id': camera_id,
+        'camera_name': state['camera_name'],
+        'detections': [
+            {
+                key: value
+                for key, value in item.items()
+                if not key.startswith('_')
+            }
+            for item in state['detections']
+        ],
+        'frame': base64.b64encode(frame).decode('ascii'),
+    }
 
 
 @app.on_event('shutdown')
