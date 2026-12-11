@@ -58,7 +58,8 @@ telegram_workers = []
 logger = logging.getLogger(__name__)
 TELEGRAM_SEND_INTERVAL_SECONDS = 1
 DETECTION_LOOP_INTERVAL_SECONDS = 0.2
-LIVE_FRAME_INTERVAL_SECONDS = 0.1
+LIVE_FRAME_INTERVAL_SECONDS = 0.125
+LIVE_PREVIEW_MAX_DIMENSION = 960
 
 
 @app.on_event('startup')
@@ -268,6 +269,15 @@ def _monitoring_frame_payload(camera_id, state, frame_image):
         state['detections'],
         state['zones'],
     )
+    height, width = frame_image.shape[:2]
+    largest_dimension = max(height, width)
+    if largest_dimension > LIVE_PREVIEW_MAX_DIMENSION:
+        scale = LIVE_PREVIEW_MAX_DIMENSION / largest_dimension
+        frame_image = cv2.resize(
+            frame_image,
+            (round(width * scale), round(height * scale)),
+            interpolation=cv2.INTER_AREA,
+        )
     encoded, frame = cv2.imencode(
         '.jpg',
         frame_image,
