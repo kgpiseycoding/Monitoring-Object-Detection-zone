@@ -1,7 +1,14 @@
 import base64
 import unittest
+from unittest.mock import patch
 
-from main import _monitoring_frame_payload
+import cv2
+import numpy as np
+
+from main import (
+    _latest_monitoring_frame_payload,
+    _monitoring_frame_payload,
+)
 
 
 class MonitoringStreamTests(unittest.TestCase):
@@ -25,3 +32,40 @@ class MonitoringStreamTests(unittest.TestCase):
             base64.b64decode(payload['frame']),
             detection_jpeg,
         )
+
+    def test_preview_payload_uses_the_latest_capture_frame(self):
+        latest_frame = np.full((10, 10, 3), 127, dtype=np.uint8)
+        encoded_frame = {}
+
+        def encode_jpeg(_extension, frame, _options):
+            encoded_frame['frame'] = frame.copy()
+            return True, np.array([1, 2, 3], dtype=np.uint8)
+
+        with (
+            patch('main.processor.latest_frame', return_value=latest_frame),
+            patch('main.annotate_frame') as annotate_frame,
+            patch('main.cv2.imencode', side_effect=encode_jpeg),
+        ):
+            payload = _latest_monitoring_frame_payload(
+                1,
+                'Test camera',
+                [{'object_name': 'person'}],
+                [],
+            )
+
+        annotate_frame.assert_called_once_with(
+            latest_frame,
+            [{'object_name': 'person'}],
+            [],
+        )
+        np.testing.assert_array_equal(encoded_frame['frame'], latest_frame)
+        self.assertEqual(
+            base64.b64decode(payload['frame']),
+            bytes([1, 2, 3]),
+        )
+
+    def test_preview_payload_skips_cameras_without_a_captured_frame(self):
+        with patch('main.processor.latest_frame', return_value=None):
+            self.assertIsNone(
+                _latest_monitoring_frame_payload(1, 'Test camera', [], []),
+            )

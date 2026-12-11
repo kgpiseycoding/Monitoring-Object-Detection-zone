@@ -589,6 +589,20 @@ class DetectionProcessorTests(unittest.TestCase):
         np.testing.assert_array_equal(captured_frames[1][1], latest_frame)
         processor.release(1)
 
+    def test_latest_frame_returns_a_copy_of_the_current_capture_frame(self):
+        processor = DetectionProcessor.__new__(DetectionProcessor)
+        processor._capture_lock = threading.Lock()
+        captured_frame = np.ones((10, 10, 3), dtype=np.uint8)
+        processor._captures = {
+            1: Mock(latest_frame=captured_frame),
+        }
+
+        frame = processor.latest_frame(1)
+
+        np.testing.assert_array_equal(frame, captured_frame)
+        self.assertIsNot(frame, captured_frame)
+        self.assertIsNone(processor.latest_frame(2))
+
 
 if __name__ == '__main__':
     unittest.main()

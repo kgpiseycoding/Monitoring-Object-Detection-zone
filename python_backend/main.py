@@ -16,7 +16,7 @@ from api.routes import router as api_router
 from camera.manager import CameraManager
 from config.settings import API_HOST, API_PORT
 from database.db import init_db
-from detection.processor import DetectionProcessor
+from detection.processor import DetectionProcessor, annotate_frame
 from events.store import EventStore
 from events.visits import ZoneVisitManager
 from notifications.telegram import (
@@ -57,6 +57,8 @@ telegram_workers = []
 logger = logging.getLogger(__name__)
 TELEGRAM_SEND_INTERVAL_SECONDS = 1
 DETECTION_LOOP_INTERVAL_SECONDS = 0.2
+MONITORING_PREVIEW_INTERVAL_SECONDS = 1 / 15
+monitoring_camera_state = {}
 
 
 @app.on_event('startup')
@@ -67,6 +69,7 @@ async def startup_event():
         asyncio.create_task(telegram_sender_worker())
     )
     asyncio.create_task(background_detection_loop())
+    asyncio.create_task(background_preview_loop())
 
 
 async def telegram_sender_worker():
@@ -156,6 +159,7 @@ async def background_detection_loop():
                 if camera['id'] not in connected_camera_ids:
                     processor.release(camera['id'])
                     tracker.reset_camera(camera['id'])
+                    monitoring_camera_state.pop(camera['id'], None)
                     closed_events, media = zone_visit_manager.close_camera(
                         camera['id']
                     )
@@ -176,18 +180,11 @@ async def background_detection_loop():
                     detections,
                     camera_id=camera['id'],
                 )
-                if connected_clients['monitoring']:
-                    frame_payload = _monitoring_frame_payload(
-                        camera['id'],
-                        camera['name'],
-                        tracked,
-                        frame,
-                    )
-                    for ws in tuple(connected_clients['monitoring']):
-                        try:
-                            await ws.send_json(frame_payload)
-                        except Exception:
-                            connected_clients['monitoring'].discard(ws)
+                monitoring_camera_state[camera['id']] = (
+                    camera['name'],
+                    tracked,
+                    camera_zones,
+                )
                 snapshot_frame = processor.raw_frame_for_last_detection(
                     camera['id'],
                 )
@@ -226,6 +223,63 @@ async def background_detection_loop():
                 - (time.monotonic() - loop_started_at),
             )
         )
+
+
+async def background_preview_loop():
+    while True:
+        loop_started_at = time.monotonic()
+        try:
+            if connected_clients['monitoring']:
+                for camera_id, state in tuple(monitoring_camera_state.items()):
+                    camera_name, detections, zones = state
+                    frame_payload = await asyncio.to_thread(
+                        _latest_monitoring_frame_payload,
+                        camera_id,
+                        camera_name,
+                        detections,
+                        zones,
+                    )
+                    if frame_payload is None:
+                        continue
+                    for ws in tuple(connected_clients['monitoring']):
+                        try:
+                            await ws.send_json(frame_payload)
+                        except Exception:
+                            connected_clients['monitoring'].discard(ws)
+        except Exception:
+            logger.exception('Monitoring preview iteration failed')
+        await asyncio.sleep(
+            max(
+                0.0,
+                MONITORING_PREVIEW_INTERVAL_SECONDS
+                - (time.monotonic() - loop_started_at),
+            )
+        )
+
+
+def _latest_monitoring_frame_payload(
+    camera_id,
+    camera_name,
+    detections,
+    zones,
+):
+    frame = processor.latest_frame(camera_id)
+    if frame is None:
+        return None
+    annotate_frame(frame, detections, zones)
+    encoded, jpeg = cv2.imencode(
+        '.jpg',
+        frame,
+        [int(cv2.IMWRITE_JPEG_QUALITY), 65],
+    )
+    if not encoded:
+        return None
+    return _monitoring_frame_payload(
+        camera_id,
+        camera_name,
+        detections,
+        jpeg.tobytes(),
+    )
 
 
 def _monitoring_frame_payload(camera_id, camera_name, detections, frame):

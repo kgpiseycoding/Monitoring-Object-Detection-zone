@@ -6,6 +6,9 @@ from PySide6.QtCore import QThread, Signal
 from websocket import WebSocketApp
 
 
+_MONITORING_FRAME_MIN_INTERVAL_SECONDS = 0.04
+
+
 def websocket_url(base_url, path):
     parts = urlsplit(base_url)
     scheme = 'wss' if parts.scheme == 'https' else 'ws'
@@ -55,7 +58,10 @@ class JsonWebSocketThread(QThread):
         if self.path == '/ws/monitoring' and payload.get('type') == 'frame':
             camera_id = payload.get('camera_id')
             now = time.monotonic()
-            if now - self._last_frame_at.get(camera_id, 0) < 0.08:
+            if (
+                now - self._last_frame_at.get(camera_id, 0)
+                < _MONITORING_FRAME_MIN_INTERVAL_SECONDS
+            ):
                 return
             self._last_frame_at[camera_id] = now
         self.message_received.emit(payload)
