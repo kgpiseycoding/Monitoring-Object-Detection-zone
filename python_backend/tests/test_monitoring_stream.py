@@ -1,29 +1,27 @@
 import base64
 import unittest
 
-import cv2
-import numpy as np
-
 from main import _monitoring_frame_payload
 
 
 class MonitoringStreamTests(unittest.TestCase):
-    def test_preview_payload_resizes_large_frames(self):
-        state = {
-            'camera_name': 'Test camera',
-            'detections': [],
-            'zones': [],
-        }
+    def test_preview_payload_reuses_the_detection_jpeg(self):
+        detection_jpeg = b'detection-frame'
+        detections = [
+            {'object_name': 'person', '_snapshot_jpeg': b'private'},
+        ]
 
         payload = _monitoring_frame_payload(
             1,
-            state,
-            np.zeros((1080, 1920, 3), dtype=np.uint8),
+            'Test camera',
+            detections,
+            detection_jpeg,
         )
 
-        encoded_frame = base64.b64decode(payload['frame'])
-        frame = cv2.imdecode(
-            np.frombuffer(encoded_frame, dtype=np.uint8),
-            cv2.IMREAD_COLOR,
+        self.assertEqual(payload['type'], 'frame')
+        self.assertEqual(payload['camera_name'], 'Test camera')
+        self.assertEqual(payload['detections'], [{'object_name': 'person'}])
+        self.assertEqual(
+            base64.b64decode(payload['frame']),
+            detection_jpeg,
         )
-        self.assertEqual(frame.shape[:2], (540, 960))

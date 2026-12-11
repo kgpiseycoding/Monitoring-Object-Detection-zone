@@ -4,7 +4,6 @@ import tempfile
 import threading
 import unittest
 from pathlib import Path
-from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 import cv2
@@ -14,28 +13,6 @@ from detection.processor import DetectionProcessor, _model_path
 
 
 class DetectionProcessorTests(unittest.TestCase):
-    def test_latest_frame_returns_a_copy_of_the_current_capture_frame(self):
-        processor = DetectionProcessor.__new__(DetectionProcessor)
-        processor._capture_lock = threading.Lock()
-        source_frame = np.zeros((2, 3, 3), dtype=np.uint8)
-        lock_state = {}
-
-        class CopyChecksLock:
-            def copy(self):
-                lock_state['held_during_copy'] = processor._capture_lock.locked()
-                return source_frame.copy()
-
-        processor._captures = {
-            1: SimpleNamespace(latest_frame=CopyChecksLock()),
-        }
-
-        frame = processor.latest_frame(1)
-
-        np.testing.assert_array_equal(frame, source_frame)
-        self.assertIsNot(frame, source_frame)
-        self.assertFalse(lock_state['held_during_copy'])
-        self.assertIsNone(processor.latest_frame(2))
-
     def test_model_path_resolves_from_backend_source(self):
         expected = Path(__file__).resolve().parents[1] / 'yolo11n.pt'
 
