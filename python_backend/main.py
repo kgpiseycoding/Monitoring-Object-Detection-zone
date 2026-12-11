@@ -58,7 +58,7 @@ telegram_workers = []
 logger = logging.getLogger(__name__)
 TELEGRAM_SEND_INTERVAL_SECONDS = 1
 DETECTION_LOOP_INTERVAL_SECONDS = 0.2
-LIVE_FRAME_INTERVAL_SECONDS = 0.08
+LIVE_FRAME_INTERVAL_SECONDS = 0.1
 
 
 @app.on_event('startup')

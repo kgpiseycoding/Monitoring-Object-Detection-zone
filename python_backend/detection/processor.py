@@ -107,7 +107,7 @@ class DetectionProcessor:
         with self._capture_lock:
             entry = self._captures.get(camera_id)
             frame = entry.latest_frame if entry is not None else None
-            return frame.copy() if frame is not None else None
+        return frame.copy() if frame is not None else None
 
     @staticmethod
     def _person_for_face(face_bbox, detections):
