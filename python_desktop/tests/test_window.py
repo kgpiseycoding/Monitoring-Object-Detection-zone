@@ -226,6 +226,11 @@ class DesktopWindowTests(unittest.TestCase):
 
         play_button = page.table.cellWidget(0, 7)
         self.assertEqual(play_button.text(), 'Play')
+        self.assertEqual(play_button.maximumSize().width(), 56)
+        self.assertLess(
+            play_button.maximumSize().height(),
+            page.table.verticalHeader().defaultSectionSize(),
+        )
         play_button.click()
         self.assertEqual(played_events, [video_event])
         self.assertEqual(page.table.item(1, 7).text(), 'Same clip')

@@ -671,14 +671,20 @@ class EventsPage(QWidget):
                 self.table.setItem(row, 7, item)
             elif video_path:
                 displayed_videos.add(video_path)
+                play_button = make_button(
+                    'Play',
+                    lambda checked=False, item=event: self.play_event(item),
+                    f"Play video for event {event.get('id')}",
+                )
+                play_button.setStyleSheet(
+                    'QPushButton { min-height: 0; padding: 1px 6px; '
+                    'font-size: 11px; }'
+                )
+                play_button.setFixedSize(56, 24)
                 self.table.setCellWidget(
                     row,
                     7,
-                    make_button(
-                        'Play',
-                        lambda checked=False, item=event: self.play_event(item),
-                        f"Play video for event {event.get('id')}",
-                    ),
+                    play_button,
                 )
             elif event.get('event_type') == 'ENTER':
                 item = QTableWidgetItem('Recording...')
