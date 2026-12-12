@@ -392,8 +392,8 @@ class CamerasPage(QWidget):
             )
             for button in action_buttons:
                 button.setStyleSheet(
-                    'QPushButton { min-height: 24px; padding: 3px 6px; '
-                    'font-size: 12px; }'
+                    'QPushButton { min-height: 24px; padding: 2px 3px; '
+                    'font-size: 10px; }'
                 )
                 buttons.addWidget(button)
             buttons.addStretch(1)
