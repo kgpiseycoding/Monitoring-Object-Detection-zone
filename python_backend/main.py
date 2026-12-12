@@ -6,7 +6,6 @@ from pathlib import Path
 import time
 
 import cv2
-import numpy as np
 from dotenv import load_dotenv
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
@@ -57,8 +56,15 @@ telegram_workers = []
 logger = logging.getLogger(__name__)
 TELEGRAM_SEND_INTERVAL_SECONDS = 1
 DETECTION_LOOP_INTERVAL_SECONDS = 0.2
-MONITORING_PREVIEW_INTERVAL_SECONDS = 1 / 15
+MONITORING_PREVIEW_INTERVAL_SECONDS = 1 / 10
+MONITORING_PREVIEW_MAX_DIMENSION = 640
 monitoring_camera_state = {}
+
+
+def _detection_loop_sleep_duration(loop_duration):
+    if loop_duration >= DETECTION_LOOP_INTERVAL_SECONDS:
+        return DETECTION_LOOP_INTERVAL_SECONDS
+    return DETECTION_LOOP_INTERVAL_SECONDS - loop_duration
 
 
 @app.on_event('startup')
@@ -169,12 +175,13 @@ async def background_detection_loop():
                 if camera['status'] != 'connected':
                     continue
                 camera_zones = zones_by_camera.get(camera['id'], [])
-                detections, frame = await asyncio.to_thread(
+                detections, _ = await asyncio.to_thread(
                     processor.process,
                     camera['id'],
                     camera['source_url'],
                     camera_zones,
                     settings['confidence_threshold'],
+                    encode_frame=False,
                 )
                 tracked = tracker.update(
                     detections,
@@ -188,14 +195,7 @@ async def background_detection_loop():
                 snapshot_frame = processor.raw_frame_for_last_detection(
                     camera['id'],
                 )
-                frame_image = (
-                    cv2.imdecode(
-                        np.frombuffer(frame, dtype=np.uint8),
-                        cv2.IMREAD_COLOR,
-                    )
-                    if frame
-                    else None
-                )
+                frame_image = snapshot_frame
                 if not settings['restricted_zone_protection']:
                     closed_events, media = zone_visit_manager.close_camera(
                         camera['id']
@@ -217,11 +217,9 @@ async def background_detection_loop():
         except Exception:
             logger.exception('Detection loop iteration failed')
         await asyncio.sleep(
-            max(
-                0.0,
-                DETECTION_LOOP_INTERVAL_SECONDS
-                - (time.monotonic() - loop_started_at),
-            )
+            _detection_loop_sleep_duration(
+                time.monotonic() - loop_started_at,
+            ),
         )
 
 
@@ -266,7 +264,25 @@ def _latest_monitoring_frame_payload(
     frame = processor.latest_frame(camera_id)
     if frame is None:
         return None
-    annotate_frame(frame, detections, zones)
+    height, width = frame.shape[:2]
+    scale = min(1.0, MONITORING_PREVIEW_MAX_DIMENSION / max(height, width))
+    preview_detections = detections
+    if scale < 1:
+        frame = cv2.resize(
+            frame,
+            (round(width * scale), round(height * scale)),
+            interpolation=cv2.INTER_AREA,
+        )
+        preview_detections = []
+        for detection in detections:
+            preview_detection = detection.copy()
+            bbox = detection.get('bbox')
+            if bbox and len(bbox) == 4:
+                preview_detection['bbox'] = [
+                    coordinate * scale for coordinate in bbox
+                ]
+            preview_detections.append(preview_detection)
+    annotate_frame(frame, preview_detections, zones)
     encoded, jpeg = cv2.imencode(
         '.jpg',
         frame,

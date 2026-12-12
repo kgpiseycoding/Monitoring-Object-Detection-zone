@@ -64,6 +64,40 @@ class MonitoringStreamTests(unittest.TestCase):
             bytes([1, 2, 3]),
         )
 
+    def test_preview_resizes_large_frames_and_scales_detection_boxes(self):
+        latest_frame = np.full((720, 1280, 3), 127, dtype=np.uint8)
+        detection = {
+            'object_name': 'person',
+            'bbox': [100, 80, 500, 600],
+        }
+        annotated = {}
+        encoded_frame = {}
+
+        def annotate(frame, detections, _zones):
+            annotated['shape'] = frame.shape
+            annotated['bbox'] = detections[0]['bbox']
+
+        def encode_jpeg(_extension, frame, _options):
+            encoded_frame['shape'] = frame.shape
+            return True, np.array([1, 2, 3], dtype=np.uint8)
+
+        with (
+            patch('main.processor.latest_frame', return_value=latest_frame),
+            patch('main.annotate_frame', side_effect=annotate),
+            patch('main.cv2.imencode', side_effect=encode_jpeg),
+        ):
+            payload = _latest_monitoring_frame_payload(
+                1,
+                'Test camera',
+                [detection],
+                [],
+            )
+
+        self.assertEqual(annotated['shape'], (360, 640, 3))
+        self.assertEqual(annotated['bbox'], [50.0, 40.0, 250.0, 300.0])
+        self.assertEqual(encoded_frame['shape'], (360, 640, 3))
+        self.assertEqual(payload['detections'], [detection])
+
     def test_preview_payload_skips_cameras_without_a_captured_frame(self):
         with patch('main.processor.latest_frame', return_value=None):
             self.assertIsNone(

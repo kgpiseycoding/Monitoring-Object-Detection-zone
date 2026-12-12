@@ -1,6 +1,6 @@
 import base64
 
-from PySide6.QtCore import QSettings, Qt, QTimer
+from PySide6.QtCore import QSettings, QThread, Qt, QTimer, Signal
 from PySide6.QtWidgets import (
     QApplication,
     QFrame,
@@ -40,6 +40,20 @@ NAV_ITEMS = [
 ]
 
 
+class _DashboardRefreshThread(QThread):
+    result_ready = Signal(object, object)
+
+    def __init__(self, api, parent=None):
+        super().__init__(parent)
+        self.api = api
+
+    def run(self):
+        try:
+            self.result_ready.emit(self.api.load_dashboard(), None)
+        except Exception as error:
+            self.result_ready.emit(None, str(error))
+
+
 class MainWindow(QMainWindow):
     def __init__(self, base_url, parent=None):
         super().__init__(parent)
@@ -50,6 +64,10 @@ class MainWindow(QMainWindow):
         self.events = []
         self.stats = {}
         self.app_settings = {}
+        self._dashboard_refresh_thread = None
+        self._dashboard_refresh_silent = True
+        self._refresh_requested = False
+        self._pending_refresh_silent = True
         self.setWindowTitle('Live Monitoring')
         self.resize(1440, 900)
         self.setMinimumSize(980, 640)
@@ -59,7 +77,9 @@ class MainWindow(QMainWindow):
         self._open_streams()
         self.refresh_data()
         self.refresh_timer = QTimer(self)
-        self.refresh_timer.timeout.connect(lambda: self.refresh_data(silent=True))
+        self.refresh_timer.timeout.connect(
+            lambda: self.refresh_data(silent=True, queue_if_busy=False)
+        )
         self.refresh_timer.start(10000)
 
     def _build_ui(self):
@@ -170,9 +190,30 @@ class MainWindow(QMainWindow):
             if stream is not None and stream.isRunning():
                 stream.stop()
 
-    def refresh_data(self, silent=False):
-        try:
-            data = self.api.load_dashboard()
+    def refresh_data(self, silent=False, queue_if_busy=True):
+        if self._dashboard_refresh_thread is not None:
+            if not queue_if_busy:
+                return
+            self._refresh_requested = True
+            self._pending_refresh_silent = (
+                self._pending_refresh_silent and silent
+            )
+            return
+        worker = _DashboardRefreshThread(self.api, self)
+        worker.result_ready.connect(self._on_dashboard_refresh_result)
+        worker.finished.connect(worker.deleteLater)
+        self._dashboard_refresh_silent = silent
+        self._dashboard_refresh_thread = worker
+        worker.start()
+
+    def _on_dashboard_refresh_result(self, data, error):
+        self._dashboard_refresh_thread = None
+        if error is not None:
+            self.connection_status.setText('API disconnected')
+            self.statusBar().showMessage(f'Backend unavailable: {error}')
+            if not self._dashboard_refresh_silent:
+                QMessageBox.warning(self, 'Backend unavailable', error)
+        else:
             self.cameras = data['cameras']
             self.zones = data['zones']
             self.events = sorted(
@@ -198,11 +239,12 @@ class MainWindow(QMainWindow):
                 self.settings_page.set_data(self.app_settings)
             self.connection_status.setText('API connected')
             self.statusBar().showMessage('Dashboard refreshed', 3000)
-        except Exception as error:
-            self.connection_status.setText('API disconnected')
-            self.statusBar().showMessage(f'Backend unavailable: {error}')
-            if not silent:
-                QMessageBox.warning(self, 'Backend unavailable', str(error))
+
+        if self._refresh_requested:
+            silent = self._pending_refresh_silent
+            self._refresh_requested = False
+            self._pending_refresh_silent = True
+            self.refresh_data(silent=silent)
 
     def _toggle_camera(self, camera):
         action = 'disconnect' if camera.get('status') == 'connected' else 'connect'
@@ -294,6 +336,8 @@ class MainWindow(QMainWindow):
     def closeEvent(self, event):
         self.refresh_timer.stop()
         self._stop_streams()
+        if self._dashboard_refresh_thread is not None:
+            self._dashboard_refresh_thread.wait()
         self.api.close()
         super().closeEvent(event)
 

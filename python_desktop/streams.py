@@ -6,7 +6,7 @@ from PySide6.QtCore import QThread, Signal
 from websocket import WebSocketApp
 
 
-_MONITORING_FRAME_MIN_INTERVAL_SECONDS = 0.04
+_MONITORING_FRAME_MIN_INTERVAL_SECONDS = 0.1
 
 
 def websocket_url(base_url, path):

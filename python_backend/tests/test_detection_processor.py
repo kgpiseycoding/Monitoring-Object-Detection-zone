@@ -61,6 +61,20 @@ class DetectionProcessorTests(unittest.TestCase):
         self.assertIs(processor.model, model)
         self.assertEqual(processor._device, 'cpu')
 
+    @patch('detection.processor.os.cpu_count', return_value=12)
+    @patch.dict('sys.modules')
+    def test_caps_torch_threads_for_cpu_inference(self, _cpu_count):
+        torch = Mock()
+        torch.cuda.is_available.return_value = False
+        torch.backends.mps.is_available.return_value = False
+        with patch.dict('sys.modules', {'torch': torch}):
+            from detection.processor import _select_inference_device
+
+            device = _select_inference_device()
+
+        self.assertEqual(device, 'cpu')
+        torch.set_num_threads.assert_called_once_with(4)
+
     def test_keeps_detections_from_all_model_classes(self):
         boxes = [
             Mock(
@@ -118,6 +132,26 @@ class DetectionProcessorTests(unittest.TestCase):
             processor.raw_frame_for_last_detection(1),
             np.zeros((100, 100, 3), dtype=np.uint8),
         )
+
+    def test_can_skip_preview_jpeg_encoding(self):
+        result = Mock(names={}, boxes=[])
+        processor = DetectionProcessor.__new__(DetectionProcessor)
+        processor.model = Mock(predict=Mock(return_value=[result]))
+        processor._inference_lock = threading.Lock()
+        processor._read_frame = Mock(
+            return_value=np.zeros((100, 100, 3), dtype=np.uint8)
+        )
+
+        with patch('detection.processor.cv2.imencode') as encode:
+            detections, frame = processor.process(
+                1,
+                '0',
+                encode_frame=False,
+            )
+
+        self.assertEqual(detections, [])
+        self.assertIsNone(frame)
+        encode.assert_not_called()
 
     def test_marks_alerts_only_for_selected_objects_inside_enabled_zone(self):
         boxes = [

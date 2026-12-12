@@ -23,6 +23,7 @@ def _select_inference_device():
     mps = getattr(torch.backends, 'mps', None)
     if mps is not None and mps.is_available():
         return 'mps'
+    torch.set_num_threads(min(4, os.cpu_count() or 1))
     return 'cpu'
 
 
@@ -64,6 +65,8 @@ class DetectionProcessor:
     def __init__(self):
         self.model = None
         self._device = None
+        if sys.platform == 'win32':
+            cv2.setNumThreads(1)
         cascade_path = (
             cv2.data.haarcascades + 'haarcascade_frontalface_alt2.xml'
         )
@@ -152,6 +155,7 @@ class DetectionProcessor:
         source_url: str,
         zones=None,
         confidence_threshold=0.25,
+        encode_frame=True,
     ):
         frame = self._read_frame(camera_id, source_url)
         if frame is None:
@@ -330,8 +334,9 @@ class DetectionProcessor:
                 and detection_is_in_zone(detection, zone)
                 for zone in zones or []
             )
+        if not encode_frame:
+            return detections, None
         annotate_frame(frame, detections, zones)
-
         encoded, jpeg = cv2.imencode(
             '.jpg',
             frame,

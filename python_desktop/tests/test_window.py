@@ -1,4 +1,6 @@
 import os
+import threading
+import time
 import unittest
 from datetime import datetime, timedelta
 from unittest.mock import patch
@@ -47,6 +49,7 @@ class _FakeApi:
     base_url = 'http://127.0.0.1:8000'
 
     def load_dashboard(self):
+        self.load_thread_ident = threading.get_ident()
         return {
             'cameras': [{
                 'id': 1,
@@ -143,7 +146,19 @@ class DesktopWindowTests(unittest.TestCase):
         ):
             with patch('python_desktop.window.JsonWebSocketThread', _FakeStream):
                 window = MainWindow('http://127.0.0.1:8000')
+                deadline = time.monotonic() + 2
+                while (
+                    window._dashboard_refresh_thread is not None
+                    and time.monotonic() < deadline
+                ):
+                    self.application.processEvents()
+                    time.sleep(0.01)
+                self.application.processEvents()
                 self.assertEqual(window.pages.count(), 7)
+                self.assertNotEqual(
+                    window.api.load_thread_ident,
+                    threading.get_ident(),
+                )
                 self.assertEqual(
                     [window.navigation.item(index).text() for index in range(
                         window.navigation.count()
