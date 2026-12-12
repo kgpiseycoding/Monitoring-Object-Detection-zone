@@ -659,6 +659,7 @@ class DesktopWindowTests(unittest.TestCase):
 
     def test_camera_table_masks_password_and_keeps_action_labels_visible(self):
         page = CamerasPage(_FakeApi(), lambda: None)
+        page.setStyleSheet(APP_STYLESHEET)
         page.set_cameras([{
             'id': 4,
             'name': 'Entrance',
@@ -678,8 +679,13 @@ class DesktopWindowTests(unittest.TestCase):
             [button.text() for button in actions.findChildren(QPushButton)],
             ['Disconnect', 'Edit', 'Delete'],
         )
-        self.assertEqual(page.table.columnWidth(4), 300)
-        page.setStyleSheet(APP_STYLESHEET)
+        self.assertGreaterEqual(
+            page.table.columnWidth(4),
+            max(
+                button.sizeHint().width()
+                for button in actions.findChildren(QPushButton)
+            ) * 3 + 16,
+        )
         page.resize(750, 500)
         page.show()
         self.application.processEvents()

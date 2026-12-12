@@ -357,6 +357,7 @@ class CamerasPage(QWidget):
             return
         self.cameras = cameras
         self.table.setRowCount(len(cameras))
+        action_column_width = _CAMERA_ACTION_COLUMN_WIDTH
         for row, camera in enumerate(cameras):
             for column, key in enumerate(('name', 'camera_type', 'source_url', 'status')):
                 value = (
@@ -396,7 +397,17 @@ class CamerasPage(QWidget):
                     'font-size: 12px; }'
                 )
                 buttons.addWidget(button, 1)
+            margins = buttons.contentsMargins()
+            action_column_width = max(
+                action_column_width,
+                max(button.sizeHint().width() for button in action_buttons)
+                * len(action_buttons)
+                + buttons.spacing() * (len(action_buttons) - 1)
+                + margins.left()
+                + margins.right(),
+            )
             self.table.setCellWidget(row, 4, actions)
+        self.table.setColumnWidth(4, action_column_width)
 
     def add_camera(self):
         dialog = CameraDialog(parent=self)
