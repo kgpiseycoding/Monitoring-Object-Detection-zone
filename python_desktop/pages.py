@@ -133,6 +133,9 @@ COCO_CLASSES = [
 
 logger = logging.getLogger(__name__)
 
+_CAMERA_ACTION_COLUMN_WIDTH = 300
+_CAMERA_ACTION_ROW_HEIGHT = 52
+
 ZONE_COLORS = [
     '#4ADE80', '#60A5FA', '#F472B6', '#FBBF24',
     '#A78BFA', '#FB7185', '#2DD4BF', '#F97316',
@@ -337,10 +340,13 @@ class CamerasPage(QWidget):
         header.setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
         header.setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
         header.setSectionResizeMode(3, QHeaderView.ResizeMode.ResizeToContents)
-        header.setSectionResizeMode(4, QHeaderView.ResizeMode.ResizeToContents)
+        header.setSectionResizeMode(4, QHeaderView.ResizeMode.Fixed)
+        self.table.setColumnWidth(4, _CAMERA_ACTION_COLUMN_WIDTH)
         header.setStretchLastSection(False)
         self.table.verticalHeader().setVisible(False)
-        self.table.verticalHeader().setDefaultSectionSize(40)
+        self.table.verticalHeader().setDefaultSectionSize(
+            _CAMERA_ACTION_ROW_HEIGHT,
+        )
         self.table.setWordWrap(False)
         self.table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
         layout.addWidget(self.table, 1)
@@ -364,24 +370,32 @@ class CamerasPage(QWidget):
                 self.table.setItem(row, column, item)
             actions = QWidget()
             buttons = QHBoxLayout(actions)
-            buttons.setContentsMargins(2, 0, 2, 0)
-            actions.setMinimumWidth(230)
+            buttons.setContentsMargins(4, 0, 4, 0)
+            buttons.setSpacing(4)
             connected = camera.get('status') == 'connected'
-            buttons.addWidget(make_button(
-                'Disconnect' if connected else 'Connect',
-                lambda checked=False, item=camera: self.toggle(item),
-                f"{'Disconnect' if connected else 'Connect'} this camera",
-            ))
-            buttons.addWidget(make_button(
-                'Edit',
-                lambda checked=False, item=camera: self.edit_camera(item),
-                'Edit camera settings',
-            ))
-            buttons.addWidget(make_button(
-                'Delete',
-                lambda checked=False, item=camera: self.delete_camera(item),
-                'Delete this camera and its zones',
-            ))
+            action_buttons = (
+                make_button(
+                    'Disconnect' if connected else 'Connect',
+                    lambda checked=False, item=camera: self.toggle(item),
+                    f"{'Disconnect' if connected else 'Connect'} this camera",
+                ),
+                make_button(
+                    'Edit',
+                    lambda checked=False, item=camera: self.edit_camera(item),
+                    'Edit camera settings',
+                ),
+                make_button(
+                    'Delete',
+                    lambda checked=False, item=camera: self.delete_camera(item),
+                    'Delete this camera and its zones',
+                ),
+            )
+            for button in action_buttons:
+                button.setStyleSheet(
+                    'QPushButton { min-height: 24px; padding: 3px 6px; '
+                    'font-size: 12px; }'
+                )
+                buttons.addWidget(button, 1)
             self.table.setCellWidget(row, 4, actions)
 
     def add_camera(self):

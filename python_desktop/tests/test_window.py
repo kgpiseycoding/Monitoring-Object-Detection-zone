@@ -664,7 +664,7 @@ class DesktopWindowTests(unittest.TestCase):
             'name': 'Entrance',
             'camera_type': 'rtsp',
             'source_url': 'rtsp://viewer:secret@example.com:554/live',
-            'status': 'disconnected',
+            'status': 'connected',
         }])
 
         source = page.table.item(0, 2)
@@ -676,9 +676,26 @@ class DesktopWindowTests(unittest.TestCase):
         actions = page.table.cellWidget(0, 4)
         self.assertEqual(
             [button.text() for button in actions.findChildren(QPushButton)],
-            ['Connect', 'Edit', 'Delete'],
+            ['Disconnect', 'Edit', 'Delete'],
         )
-        self.assertGreaterEqual(actions.minimumWidth(), 230)
+        self.assertEqual(page.table.columnWidth(4), 300)
+        page.setStyleSheet(APP_STYLESHEET)
+        page.resize(750, 500)
+        page.show()
+        self.application.processEvents()
+        self.assertLessEqual(
+            actions.geometry().right(),
+            page.table.viewport().width(),
+        )
+        action_buttons = actions.findChildren(QPushButton)
+        for button in action_buttons:
+            with self.subTest(button=button.text()):
+                self.assertGreaterEqual(button.width(), button.sizeHint().width())
+                self.assertGreaterEqual(button.height(), button.sizeHint().height())
+                self.assertGreaterEqual(button.x(), 0)
+                self.assertGreaterEqual(button.y(), 0)
+                self.assertLessEqual(button.geometry().right(), actions.width())
+                self.assertLessEqual(button.geometry().bottom(), actions.height())
         page.close()
 
     def test_zone_list_rows_are_tall_enough_for_action_buttons(self):
