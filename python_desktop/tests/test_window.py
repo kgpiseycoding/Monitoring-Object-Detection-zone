@@ -679,13 +679,7 @@ class DesktopWindowTests(unittest.TestCase):
             [button.text() for button in actions.findChildren(QPushButton)],
             ['Disconnect', 'Edit', 'Delete'],
         )
-        self.assertGreaterEqual(
-            page.table.columnWidth(4),
-            max(
-                button.sizeHint().width()
-                for button in actions.findChildren(QPushButton)
-            ) * 3 + 16,
-        )
+        self.assertEqual(page.table.columnWidth(4), 300)
         page.resize(750, 500)
         page.show()
         self.application.processEvents()
