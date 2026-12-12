@@ -1,5 +1,3 @@
-import base64
-
 from PySide6.QtCore import QSettings, QThread, Qt, QTimer, Signal
 from PySide6.QtWidgets import (
     QApplication,
@@ -15,7 +13,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from .api_client import ApiClient
+from .api_client import ApiClient, ApiTaskManager
 from .pages import (
     CamerasPage,
     DashboardPage,
@@ -58,6 +56,7 @@ class MainWindow(QMainWindow):
     def __init__(self, base_url, parent=None):
         super().__init__(parent)
         self.api = ApiClient(base_url)
+        self.api_tasks = ApiTaskManager(self)
         self.settings = QSettings('LiveMonitoring', 'LiveMonitoring')
         self.cameras = []
         self.zones = []
@@ -118,9 +117,18 @@ class MainWindow(QMainWindow):
             self.open_event,
             self.refresh_data,
             api=self.api,
+            api_tasks=self.api_tasks,
         )
-        self.camera_page = CamerasPage(self.api, self.refresh_data)
-        self.zone_page = ZonesPage(self.api, self.refresh_data)
+        self.camera_page = CamerasPage(
+            self.api,
+            self.refresh_data,
+            api_tasks=self.api_tasks,
+        )
+        self.zone_page = ZonesPage(
+            self.api,
+            self.refresh_data,
+            api_tasks=self.api_tasks,
+        )
         self.events_page = EventsPage(
             self.api,
             self.open_event,
@@ -128,7 +136,11 @@ class MainWindow(QMainWindow):
             play_event=lambda event: self.open_event(event, autoplay=True),
         )
         self.statistics_page = StatisticsPage(self.refresh_data)
-        self.settings_page = SettingsPage(self.api, self._save_base_url)
+        self.settings_page = SettingsPage(
+            self.api,
+            self._save_base_url,
+            api_tasks=self.api_tasks,
+        )
         self.pages_list = [
             self.dashboard_page,
             self.live_page,
@@ -154,6 +166,7 @@ class MainWindow(QMainWindow):
     def _select_page(self, index):
         if 0 <= index < self.pages.count():
             self.pages.setCurrentIndex(index)
+            self.monitoring_stream.set_preview_enabled(index in {1, 3})
             if index == 0:
                 self.dashboard_page.set_data(self.stats, self.events)
             elif index == 1:
@@ -171,6 +184,9 @@ class MainWindow(QMainWindow):
             self.api.base_url,
             '/ws/monitoring',
             self,
+        )
+        self.monitoring_stream.set_preview_enabled(
+            self.pages.currentIndex() in {1, 3},
         )
         self.monitoring_stream.message_received.connect(self._on_monitoring_message)
         self.monitoring_stream.connection_changed.connect(self._on_monitoring_connection)
@@ -248,11 +264,17 @@ class MainWindow(QMainWindow):
 
     def _toggle_camera(self, camera):
         action = 'disconnect' if camera.get('status') == 'connected' else 'connect'
-        try:
-            self.api.post(f"/api/cameras/{camera['id']}/{action}")
-            self.refresh_data(silent=True)
-        except Exception as error:
-            QMessageBox.critical(self, 'Camera operation failed', str(error))
+        self.api_tasks.submit(
+            lambda: self.api.post(
+                f"/api/cameras/{camera['id']}/{action}",
+            ),
+            lambda _result: self.refresh_data(silent=True),
+            lambda error: QMessageBox.critical(
+                self,
+                'Camera operation failed',
+                error,
+            ),
+        )
 
     def _on_monitoring_message(self, payload):
         kind = payload.get('type')
@@ -260,10 +282,7 @@ class MainWindow(QMainWindow):
             current_index = self.pages.currentIndex()
             if current_index not in {1, 3}:
                 return
-            try:
-                image_data = base64.b64decode(payload['frame'], validate=True)
-            except (ValueError, TypeError):
-                return
+            image_data = payload['frame']
             camera_id = payload.get('camera_id')
             if current_index == 1:
                 self.live_page.set_frame(
@@ -312,22 +331,20 @@ class MainWindow(QMainWindow):
     def open_event(self, event, autoplay=False):
         if not event:
             return
-        dialog = EventDetailsDialog(event, self.api, self, autoplay=autoplay)
+        dialog = EventDetailsDialog(
+            event,
+            self.api,
+            self,
+            autoplay=autoplay,
+            api_tasks=self.api_tasks,
+        )
         dialog.exec()
 
     def _save_base_url(self, value):
         candidate = value.rstrip('/')
         if not candidate.startswith(('http://', 'https://')):
             raise ValueError('Enter a valid HTTP or HTTPS API URL.')
-        current_url = self.api.base_url
         self.api.set_base_url(candidate)
-        try:
-            health = self.api.get('/health')
-            if health.get('status') != 'ok':
-                raise RuntimeError('Backend health check did not succeed.')
-        except Exception:
-            self.api.set_base_url(current_url)
-            raise
         self.settings.setValue('api_base_url', candidate)
         self.settings_page.base_url.setText(candidate)
         self._open_streams()
@@ -338,6 +355,7 @@ class MainWindow(QMainWindow):
         self._stop_streams()
         if self._dashboard_refresh_thread is not None:
             self._dashboard_refresh_thread.wait()
+        self.api_tasks.wait()
         self.api.close()
         super().closeEvent(event)
 

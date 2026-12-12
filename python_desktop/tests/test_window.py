@@ -1,9 +1,11 @@
+import base64
+import json
 import os
 import threading
 import time
 import unittest
 from datetime import datetime, timedelta
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 
@@ -11,6 +13,7 @@ from PySide6.QtCore import QBuffer, QDate, QIODevice, QObject, Qt, Signal
 from PySide6.QtGui import QImage
 from PySide6.QtWidgets import QApplication, QLabel, QPushButton
 
+from python_desktop.api_client import ApiTaskManager
 from python_desktop.pages import (
     CameraDialog,
     CamerasPage,
@@ -20,6 +23,7 @@ from python_desktop.pages import (
     ZonesPage,
     _is_simple_polygon,
 )
+from python_desktop.streams import JsonWebSocketThread
 from python_desktop.widgets import (
     APP_STYLESHEET,
     EventDetailsDialog,
@@ -42,6 +46,9 @@ class _FakeStream(QObject):
         return False
 
     def stop(self):
+        pass
+
+    def set_preview_enabled(self, _enabled):
         pass
 
 
@@ -117,6 +124,78 @@ class DesktopWindowTests(unittest.TestCase):
             0.1, 0.9,
         ]))
 
+    def test_api_tasks_run_off_ui_thread_and_return_on_ui_thread(self):
+        manager = ApiTaskManager()
+        results = []
+        main_thread = threading.get_ident()
+        deadline = time.monotonic() + 2
+
+        manager.submit(
+            lambda: threading.get_ident(),
+            lambda result: results.append(
+                (result, threading.get_ident()),
+            ),
+            results.append,
+        )
+        while not results and time.monotonic() < deadline:
+            self.application.processEvents()
+            time.sleep(0.01)
+        manager.wait()
+        self.application.processEvents()
+
+        self.assertEqual(len(results), 1)
+        worker_thread, callback_thread = results[0]
+        self.assertNotEqual(worker_thread, main_thread)
+        self.assertEqual(callback_thread, main_thread)
+
+    def test_monitoring_stream_decodes_frames_before_ui_delivery(self):
+        source = QImage(12, 8, QImage.Format.Format_RGB32)
+        source.fill(Qt.GlobalColor.red)
+        buffer = QBuffer()
+        buffer.open(QIODevice.OpenModeFlag.WriteOnly)
+        self.assertTrue(source.save(buffer, 'JPEG'))
+        frame_data = base64.b64encode(bytes(buffer.data())).decode('ascii')
+        stream = JsonWebSocketThread(
+            'http://127.0.0.1:8000',
+            '/ws/monitoring',
+        )
+        stream.set_preview_enabled(True)
+        received = []
+        stream.message_received.connect(received.append)
+
+        stream._on_message(None, json.dumps({
+            'type': 'frame',
+            'camera_id': 1,
+            'frame': frame_data,
+        }))
+
+        self.assertEqual(len(received), 1)
+        self.assertIsInstance(received[0]['frame'], QImage)
+        self.assertEqual(received[0]['frame'].size(), source.size())
+
+    def test_preview_subscription_tracks_visible_pages(self):
+        stream = JsonWebSocketThread(
+            'http://127.0.0.1:8000',
+            '/ws/monitoring',
+        )
+        socket = Mock()
+        stream._socket = socket
+        stream._is_connected = True
+
+        stream.set_preview_enabled(True)
+        enabled = json.loads(socket.send.call_args.args[0])
+        stream.set_preview_enabled(False)
+        disabled = json.loads(socket.send.call_args.args[0])
+
+        self.assertEqual(enabled, {
+            'type': 'preview_subscription',
+            'enabled': True,
+        })
+        self.assertEqual(disabled, {
+            'type': 'preview_subscription',
+            'enabled': False,
+        })
+
     def test_existing_self_crossing_zone_is_marked_for_redrawing(self):
         page = ZonesPage(_FakeApi(), lambda: None)
         page.set_data(
@@ -175,13 +254,11 @@ class DesktopWindowTests(unittest.TestCase):
                 )
                 self.assertEqual(window.camera_page.table.rowCount(), 1)
                 self.assertEqual(window.events_page.table.rowCount(), 0)
-                with patch('python_desktop.window.base64.b64decode') as decode:
-                    window._on_monitoring_message({
-                        'type': 'frame',
-                        'camera_id': 1,
-                        'frame': 'base64-frame',
-                    })
-                    decode.assert_not_called()
+                window._on_monitoring_message({
+                    'type': 'frame',
+                    'camera_id': 1,
+                    'frame': 'base64-frame',
+                })
                 window.navigation.setCurrentRow(4)
                 self.assertEqual(window.events_page.table.rowCount(), 1)
                 window.refresh_data(silent=True)
@@ -470,6 +547,38 @@ class DesktopWindowTests(unittest.TestCase):
         self.assertGreaterEqual(dialog.kind.minimumWidth(), 180)
         self.assertGreaterEqual(dialog.kind.view().minimumWidth(), 180)
         dialog.close()
+
+    def test_identical_refresh_preserves_camera_and_zone_widgets(self):
+        cameras = [{
+            'id': 1,
+            'name': 'Front',
+            'camera_type': 'usb',
+            'source_url': '0',
+            'status': 'connected',
+        }]
+        zones = [{
+            'id': 2,
+            'camera_id': 1,
+            'name': 'Entry',
+            'zone_type': 'rectangle',
+            'coordinates': [0.1, 0.1, 0.8, 0.8],
+            'enabled': True,
+        }]
+        cameras_page = CamerasPage(_FakeApi(), lambda: None)
+        cameras_page.set_cameras(cameras)
+        camera_actions = cameras_page.table.cellWidget(0, 4)
+        cameras_page.set_cameras(cameras)
+        self.assertIs(cameras_page.table.cellWidget(0, 4), camera_actions)
+
+        zones_page = ZonesPage(_FakeApi(), lambda: None)
+        zones_page.set_data(cameras, zones)
+        zone_item = zones_page.zone_list.item(0)
+        zone_controls = zones_page.zone_list.itemWidget(zone_item)
+        zones_page.set_data(cameras, zones)
+        self.assertIs(zones_page.zone_list.itemWidget(zone_item), zone_controls)
+
+        cameras_page.close()
+        zones_page.close()
 
     def test_live_camera_frame_grows_for_single_view_layout(self):
         page = LivePage(lambda _event: None, lambda: None)

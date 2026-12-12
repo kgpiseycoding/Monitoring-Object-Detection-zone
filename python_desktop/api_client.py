@@ -1,4 +1,60 @@
 import httpx
+from PySide6.QtCore import QObject, QThread, Signal, Slot
+
+
+class _ApiTask(QThread):
+    result_ready = Signal(object, object, object)
+    task_finished = Signal(object)
+
+    def __init__(self, operation, parent=None):
+        super().__init__(parent)
+        self.operation = operation
+
+    def run(self):
+        try:
+            result = self.operation()
+        except Exception as error:
+            self.result_ready.emit(self, None, str(error))
+        else:
+            self.result_ready.emit(self, result, None)
+        finally:
+            self.task_finished.emit(self)
+
+
+class ApiTaskManager(QObject):
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._workers = set()
+        self._callbacks = {}
+
+    def submit(self, operation, on_success, on_error):
+        worker = _ApiTask(operation, self)
+        self._workers.add(worker)
+        self._callbacks[worker] = (on_success, on_error)
+        worker.result_ready.connect(self._on_result)
+        worker.task_finished.connect(self._on_task_finished)
+        worker.finished.connect(worker.deleteLater)
+        worker.start()
+
+    def wait(self):
+        for worker in tuple(self._workers):
+            worker.wait()
+
+    @Slot(object, object, object)
+    def _on_result(self, worker, result, error):
+        callbacks = self._callbacks.get(worker)
+        if callbacks is None:
+            return
+        on_success, on_error = callbacks
+        if error is not None:
+            on_error(error)
+        else:
+            on_success(result)
+
+    @Slot(object)
+    def _on_task_finished(self, worker):
+        self._workers.discard(worker)
+        self._callbacks.pop(worker, None)
 
 
 class ApiClient:

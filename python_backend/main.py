@@ -51,6 +51,7 @@ processor.set_frame_callback(zone_visit_manager.record_camera_frame)
 zone_manager = ZoneManager()
 telegram_notifier = TelegramNotifier()
 connected_clients = {'monitoring': set(), 'events': set()}
+monitoring_preview_clients = set()
 telegram_photo_queue = TelegramMediaQueue()
 telegram_workers = []
 logger = logging.getLogger(__name__)
@@ -227,7 +228,7 @@ async def background_preview_loop():
     while True:
         loop_started_at = time.monotonic()
         try:
-            if connected_clients['monitoring']:
+            if monitoring_preview_clients:
                 for camera_id, state in tuple(monitoring_camera_state.items()):
                     camera_name, detections, zones = state
                     frame_payload = await asyncio.to_thread(
@@ -239,11 +240,12 @@ async def background_preview_loop():
                     )
                     if frame_payload is None:
                         continue
-                    for ws in tuple(connected_clients['monitoring']):
+                    for ws in tuple(monitoring_preview_clients):
                         try:
                             await ws.send_json(frame_payload)
                         except Exception:
                             connected_clients['monitoring'].discard(ws)
+                            monitoring_preview_clients.discard(ws)
         except Exception:
             logger.exception('Monitoring preview iteration failed')
         await asyncio.sleep(
@@ -315,6 +317,18 @@ def _monitoring_frame_payload(camera_id, camera_name, detections, frame):
     }
 
 
+def _update_monitoring_preview_subscription(websocket, payload):
+    if (
+        not isinstance(payload, dict)
+        or payload.get('type') != 'preview_subscription'
+    ):
+        return
+    if payload.get('enabled') is True:
+        monitoring_preview_clients.add(websocket)
+    else:
+        monitoring_preview_clients.discard(websocket)
+
+
 @app.on_event('shutdown')
 async def shutdown_event():
     for worker in telegram_workers:
@@ -331,11 +345,20 @@ async def shutdown_event():
 async def monitoring_ws(websocket: WebSocket):
     await websocket.accept()
     connected_clients['monitoring'].add(websocket)
+    monitoring_preview_clients.add(websocket)
     try:
         while True:
-            await websocket.receive_text()
+            message = await websocket.receive_text()
+            try:
+                payload = json.loads(message)
+            except json.JSONDecodeError:
+                continue
+            _update_monitoring_preview_subscription(websocket, payload)
     except WebSocketDisconnect:
+        pass
+    finally:
         connected_clients['monitoring'].discard(websocket)
+        monitoring_preview_clients.discard(websocket)
 
 
 @app.websocket('/ws/events')

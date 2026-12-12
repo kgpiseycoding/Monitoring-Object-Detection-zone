@@ -8,10 +8,28 @@ import numpy as np
 from main import (
     _latest_monitoring_frame_payload,
     _monitoring_frame_payload,
+    _update_monitoring_preview_subscription,
+    monitoring_preview_clients,
 )
 
 
 class MonitoringStreamTests(unittest.TestCase):
+    def test_preview_subscription_controls_frame_delivery(self):
+        client = object()
+        try:
+            _update_monitoring_preview_subscription(
+                client,
+                {'type': 'preview_subscription', 'enabled': False},
+            )
+            self.assertNotIn(client, monitoring_preview_clients)
+            _update_monitoring_preview_subscription(
+                client,
+                {'type': 'preview_subscription', 'enabled': True},
+            )
+            self.assertIn(client, monitoring_preview_clients)
+        finally:
+            monitoring_preview_clients.discard(client)
+
     def test_preview_payload_reuses_the_detection_jpeg(self):
         detection_jpeg = b'detection-frame'
         detections = [

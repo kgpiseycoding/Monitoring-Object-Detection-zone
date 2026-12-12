@@ -161,11 +161,13 @@ class VideoCanvas(QWidget):
         self._drag_end = None
 
     def set_frame(self, data):
-        if not data:
+        if data is None or (
+            isinstance(data, (bytes, bytearray)) and not data
+        ):
             self._pixmap = QPixmap()
             self.update()
             return
-        image = QImage.fromData(data)
+        image = data if isinstance(data, QImage) else QImage.fromData(data)
         if not image.isNull():
             self._pixmap = QPixmap.fromImage(image)
             self.update()
@@ -374,7 +376,14 @@ class SnapshotPreviewDialog(QDialog):
 
 
 class EventDetailsDialog(QDialog):
-    def __init__(self, event, api, parent=None, autoplay=False):
+    def __init__(
+        self,
+        event,
+        api,
+        parent=None,
+        autoplay=False,
+        api_tasks=None,
+    ):
         super().__init__(parent)
         self.setWindowTitle(f"{event.get('object_name', 'Object')} {event.get('event_type', '')}")
         has_video = bool(event.get('video_path'))
@@ -440,18 +449,32 @@ class EventDetailsDialog(QDialog):
         buttons.rejected.connect(self.reject)
         buttons.accepted.connect(self.accept)
         layout.addWidget(buttons)
-        try:
-            data = api.snapshot(event['id'])
-            if data:
-                pixmap = QPixmap()
-                pixmap.loadFromData(data)
-                self.snapshot_pixmap = pixmap
-                self.view_snapshot_button.setEnabled(not pixmap.isNull())
-                self._update_snapshot_image()
-            else:
-                image.setText('No captured image is available for this event.')
-        except Exception as error:
-            image.setText(f'Could not load snapshot: {error}')
+        if api_tasks is None:
+            try:
+                self._set_snapshot(api.snapshot(event['id']))
+            except Exception as error:
+                self._snapshot_failed(str(error))
+        else:
+            api_tasks.submit(
+                lambda: api.snapshot(event['id']),
+                self._set_snapshot,
+                self._snapshot_failed,
+            )
+
+    def _set_snapshot(self, data):
+        if not data:
+            self.snapshot_image.setText(
+                'No captured image is available for this event.',
+            )
+            return
+        pixmap = QPixmap()
+        pixmap.loadFromData(data)
+        self.snapshot_pixmap = pixmap
+        self.view_snapshot_button.setEnabled(not pixmap.isNull())
+        self._update_snapshot_image()
+
+    def _snapshot_failed(self, error):
+        self.snapshot_image.setText(f'Could not load snapshot: {error}')
 
     def showEvent(self, event):
         super().showEvent(event)

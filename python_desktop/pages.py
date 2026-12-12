@@ -32,6 +32,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from .api_client import ApiClient
 from .widgets import EventDetailsDialog, VideoCanvas
 
 
@@ -142,6 +143,27 @@ def show_error(parent, title, error):
     QMessageBox.critical(parent, title, str(error))
 
 
+def run_api_operation(
+    task_manager,
+    parent,
+    operation,
+    on_success,
+    error_title,
+):
+    def handle_error(error):
+        show_error(parent, error_title, error)
+
+    if task_manager is None:
+        try:
+            result = operation()
+        except Exception as error:
+            handle_error(error)
+        else:
+            on_success(result)
+        return
+    task_manager.submit(operation, on_success, handle_error)
+
+
 def make_button(label, callback, tooltip=None):
     button = QPushButton(label)
     if tooltip:
@@ -197,6 +219,12 @@ class DashboardPage(QWidget):
         layout.addWidget(self.recent, 1)
 
     def set_data(self, stats, events):
+        if (
+            getattr(self, '_rendered_data', None)
+            == (stats, events)
+        ):
+            return
+        self._rendered_data = (dict(stats), list(events))
         while self.metrics.count():
             item = self.metrics.takeAt(0)
             if item.widget():
@@ -287,9 +315,10 @@ class CameraDialog(QDialog):
 
 
 class CamerasPage(QWidget):
-    def __init__(self, api, refresh, parent=None):
+    def __init__(self, api, refresh, parent=None, api_tasks=None):
         super().__init__(parent)
         self.api = api
+        self.api_tasks = api_tasks
         self.refresh = refresh
         self.cameras = []
         layout = QVBoxLayout(self)
@@ -317,7 +346,10 @@ class CamerasPage(QWidget):
         layout.addWidget(self.table, 1)
 
     def set_cameras(self, cameras):
-        self.cameras = list(cameras)
+        cameras = list(cameras)
+        if cameras == self.cameras:
+            return
+        self.cameras = cameras
         self.table.setRowCount(len(cameras))
         for row, camera in enumerate(cameras):
             for column, key in enumerate(('name', 'camera_type', 'source_url', 'status')):
@@ -356,21 +388,30 @@ class CamerasPage(QWidget):
         dialog = CameraDialog(parent=self)
         if dialog.exec() != QDialog.DialogCode.Accepted:
             return
-        try:
-            self.api.post('/api/cameras', dialog.values())
-            self.refresh()
-        except Exception as error:
-            show_error(self, 'Could not add camera', error)
+        values = dialog.values()
+        run_api_operation(
+            self.api_tasks,
+            self,
+            lambda: self.api.post('/api/cameras', values),
+            lambda _result: self.refresh(),
+            'Could not add camera',
+        )
 
     def edit_camera(self, camera):
         dialog = CameraDialog(camera, self)
         if dialog.exec() != QDialog.DialogCode.Accepted:
             return
-        try:
-            self.api.put(f"/api/cameras/{camera['id']}", dialog.values())
-            self.refresh()
-        except Exception as error:
-            show_error(self, 'Could not update camera', error)
+        values = dialog.values()
+        run_api_operation(
+            self.api_tasks,
+            self,
+            lambda: self.api.put(
+                f"/api/cameras/{camera['id']}",
+                values,
+            ),
+            lambda _result: self.refresh(),
+            'Could not update camera',
+        )
 
     def delete_camera(self, camera):
         answer = QMessageBox.question(
@@ -380,19 +421,25 @@ class CamerasPage(QWidget):
         )
         if answer != QMessageBox.StandardButton.Yes:
             return
-        try:
-            self.api.delete(f"/api/cameras/{camera['id']}")
-            self.refresh()
-        except Exception as error:
-            show_error(self, 'Could not delete camera', error)
+        run_api_operation(
+            self.api_tasks,
+            self,
+            lambda: self.api.delete(f"/api/cameras/{camera['id']}"),
+            lambda _result: self.refresh(),
+            'Could not delete camera',
+        )
 
     def toggle(self, camera):
         action = 'disconnect' if camera.get('status') == 'connected' else 'connect'
-        try:
-            self.api.post(f"/api/cameras/{camera['id']}/{action}")
-            self.refresh()
-        except Exception as error:
-            show_error(self, 'Camera operation failed', error)
+        run_api_operation(
+            self.api_tasks,
+            self,
+            lambda: self.api.post(
+                f"/api/cameras/{camera['id']}/{action}",
+            ),
+            lambda _result: self.refresh(),
+            'Camera operation failed',
+        )
 
 
 class EventsPage(QWidget):
@@ -882,6 +929,9 @@ class StatisticsPage(QWidget):
         layout.addLayout(breakdowns, 1)
 
     def set_data(self, stats, events):
+        if getattr(self, '_rendered_data', None) == (stats, events):
+            return
+        self._rendered_data = (dict(stats), list(events))
         for key, label in self.metric_values.items():
             label.setText(str(stats.get(key, 0)))
 
@@ -909,9 +959,10 @@ class StatisticsPage(QWidget):
 
 
 class SettingsPage(QWidget):
-    def __init__(self, api, save_base_url, parent=None):
+    def __init__(self, api, save_base_url, parent=None, api_tasks=None):
         super().__init__(parent)
         self.api = api
+        self.api_tasks = api_tasks
         self.save_base_url = save_base_url
         layout = QVBoxLayout(self)
         title = QLabel('Settings')
@@ -949,6 +1000,9 @@ class SettingsPage(QWidget):
         self.threshold.setSingleStep(0.05)
         self.threshold.setSuffix(' confidence')
         self.threshold.valueChanged.connect(self._save_threshold)
+        self._threshold_save_timer = QTimer(self)
+        self._threshold_save_timer.setSingleShot(True)
+        self._threshold_save_timer.timeout.connect(self._commit_threshold)
         form.addRow('Detection threshold', self.threshold)
         layout.addLayout(form)
         layout.addStretch(1)
@@ -980,11 +1034,45 @@ class SettingsPage(QWidget):
         self.threshold.blockSignals(False)
 
     def _save_url(self):
-        try:
-            self.save_base_url(self.base_url.text().strip())
-            QMessageBox.information(self, 'Settings saved', 'Backend API URL saved.')
-        except Exception as error:
-            show_error(self, 'Could not save API URL', error)
+        candidate = self.base_url.text().strip().rstrip('/')
+        if not candidate.startswith(('http://', 'https://')):
+            show_error(
+                self,
+                'Could not save API URL',
+                'Enter a valid HTTP or HTTPS API URL.',
+            )
+            return
+
+        def check_health():
+            client = ApiClient(candidate)
+            try:
+                health = client.get('/health')
+                if health.get('status') != 'ok':
+                    raise RuntimeError(
+                        'Backend health check did not succeed.',
+                    )
+                return candidate
+            finally:
+                client.close()
+
+        def save_url(checked_url):
+            try:
+                self.save_base_url(checked_url)
+                QMessageBox.information(
+                    self,
+                    'Settings saved',
+                    'Backend API URL saved.',
+                )
+            except Exception as error:
+                show_error(self, 'Could not save API URL', error)
+
+        run_api_operation(
+            self.api_tasks,
+            self,
+            check_health,
+            save_url,
+            'Could not save API URL',
+        )
 
     def _save_telegram(self):
         changes = {'telegram_chat_id': self.chat_id.text().strip()}
@@ -997,12 +1085,19 @@ class SettingsPage(QWidget):
             return
         if token:
             changes['telegram_bot_token'] = token
-        try:
-            self._update(changes)
-            self.bot_token.clear()
-            QMessageBox.information(self, 'Settings saved', 'Telegram settings saved.')
-        except Exception as error:
-            show_error(self, 'Could not save Telegram settings', error)
+        self._update(
+            changes,
+            self._telegram_settings_saved,
+            'Could not save Telegram settings',
+        )
+
+    def _telegram_settings_saved(self):
+        self.bot_token.clear()
+        QMessageBox.information(
+            self,
+            'Settings saved',
+            'Telegram settings saved.',
+        )
 
     def _clear_telegram(self):
         if QMessageBox.question(
@@ -1011,36 +1106,60 @@ class SettingsPage(QWidget):
             'Remove the configured Telegram bot token and chat ID?',
         ) != QMessageBox.StandardButton.Yes:
             return
-        try:
-            self._update({'telegram_clear': True})
-            self.chat_id.clear()
-            self.bot_token.clear()
-        except Exception as error:
-            show_error(self, 'Could not remove Telegram credentials', error)
+        self._update(
+            {'telegram_clear': True},
+            self._telegram_credentials_cleared,
+            'Could not remove Telegram credentials',
+        )
+
+    def _telegram_credentials_cleared(self):
+        self.chat_id.clear()
+        self.bot_token.clear()
 
     def _save_threshold(self, value):
-        self._update_with_feedback({'confidence_threshold': value})
+        self._threshold_save_timer.start(300)
 
     def _update_with_feedback(self, changes):
-        try:
-            self._update(changes)
-        except Exception as error:
-            show_error(self, 'Could not save setting', error)
+        self._update(changes, error_title='Could not save setting')
 
-    def _update(self, changes):
-        settings = self.api.put('/api/settings', changes)
-        self.set_data(settings)
+    def _commit_threshold(self):
+        self._update(
+            {'confidence_threshold': self.threshold.value()},
+            error_title='Could not save setting',
+        )
+
+    def _update(self, changes, on_success=None, error_title='Could not save setting'):
+        def apply_settings(settings):
+            self.set_data(settings)
+            if on_success is not None:
+                on_success()
+
+        run_api_operation(
+            self.api_tasks,
+            self,
+            lambda: self.api.put('/api/settings', changes),
+            apply_settings,
+            error_title,
+        )
 
 
 class LivePage(QWidget):
     camera_action = Signal(dict)
     test_sound = Signal()
 
-    def __init__(self, open_event, refresh, parent=None, api=None):
+    def __init__(
+        self,
+        open_event,
+        refresh,
+        parent=None,
+        api=None,
+        api_tasks=None,
+    ):
         super().__init__(parent)
         self.open_event = open_event
         self.refresh = refresh
         self.api = api
+        self.api_tasks = api_tasks
         self.paused = False
         self.columns = 2
         self._snapshot_cache = {}
@@ -1210,7 +1329,7 @@ class LivePage(QWidget):
         if widgets:
             widgets[4].set_frame(image_data)
             detection_list = detections or []
-            widgets[5].setText(
+            count_text = (
                 f"{len(detection_list)} objects"
                 + (
                     ' · ' + ', '.join(
@@ -1219,8 +1338,10 @@ class LivePage(QWidget):
                     )
                     if detection_list
                     else ''
-                ),
+                )
             )
+            if widgets[5].text() != count_text:
+                widgets[5].setText(count_text)
 
     def set_stream_status(self, connected, message=''):
         self.status.setText(
@@ -1342,11 +1463,8 @@ class LivePage(QWidget):
             if item.data(self._snapshot_loaded_role):
                 continue
             event = item.data(Qt.ItemDataRole.UserRole)
-            pixmap, snapshot_error = self._snapshot_for_event(event)
-            item.setIcon(QIcon(pixmap))
             item.setData(self._snapshot_loaded_role, True)
-            if snapshot_error:
-                item.setToolTip(f'{item.toolTip()}\n{snapshot_error}')
+            self._request_snapshot(event)
 
     @staticmethod
     def _event_time_label(timestamp):
@@ -1371,52 +1489,97 @@ class LivePage(QWidget):
         painter.end()
         return pixmap
 
-    def _snapshot_for_event(self, event):
+    def _request_snapshot(self, event):
         event_id = event.get('id')
         snapshot_path = event.get('snapshot_path')
         if not self.api or event_id is None or not snapshot_path:
-            return self._no_snapshot_pixmap, 'No snapshot was saved'
+            self._store_snapshot(
+                (self.api.base_url, event_id) if self.api else ('', event_id),
+                event_id,
+                None,
+                'No snapshot was saved',
+            )
+            return
 
         cache_key = (self.api.base_url, event_id)
-        if cache_key not in self._snapshot_cache:
+        if cache_key in self._snapshot_cache:
+            self._apply_snapshot_to_items(
+                event_id,
+                self._snapshot_cache[cache_key],
+            )
+            return
+
+        def loaded(image_data):
+            self._store_snapshot(cache_key, event_id, image_data)
+
+        if self.api_tasks is not None:
+            self.api_tasks.submit(
+                lambda: self.api.snapshot(event_id),
+                loaded,
+                lambda error: self._store_snapshot(
+                    cache_key,
+                    event_id,
+                    None,
+                    f'Could not load snapshot: {error}',
+                ),
+            )
+        else:
             try:
                 image_data = self.api.snapshot(event_id)
-                if not image_data:
-                    self._snapshot_cache[cache_key] = (
-                        self._no_snapshot_pixmap,
-                        'No snapshot was saved',
-                    )
-                else:
-                    pixmap = QPixmap()
-                    if not pixmap.loadFromData(image_data):
-                        self._snapshot_cache[cache_key] = (
-                            self._snapshot_error_pixmap,
-                            'Snapshot image could not be decoded',
-                        )
-                    else:
-                        self._snapshot_cache[cache_key] = (
-                            pixmap.scaled(
-                                QSize(72, 50),
-                                Qt.AspectRatioMode.KeepAspectRatio,
-                                Qt.TransformationMode.SmoothTransformation,
-                            ),
-                            None,
-                        )
-            except RuntimeError as error:
-                logger.warning(
-                    'Unable to load snapshot for event %s: %s',
+                self._store_snapshot(cache_key, event_id, image_data)
+            except Exception as error:
+                self._store_snapshot(
+                    cache_key,
                     event_id,
-                    error,
-                )
-                self._snapshot_cache[cache_key] = (
-                    self._snapshot_error_pixmap,
+                    None,
                     f'Could not load snapshot: {error}',
                 )
 
+    def _store_snapshot(self, cache_key, event_id, image_data, error=None):
+        if error:
+            logger.warning(
+                'Unable to load snapshot for event %s: %s',
+                event_id,
+                error,
+            )
+            cached = (self._snapshot_error_pixmap, error)
+        elif not image_data:
+            cached = (
+                self._no_snapshot_pixmap,
+                'No snapshot was saved',
+            )
+        else:
+            pixmap = QPixmap()
+            if not pixmap.loadFromData(image_data):
+                cached = (
+                    self._snapshot_error_pixmap,
+                    'Snapshot image could not be decoded',
+                )
+            else:
+                cached = (
+                    pixmap.scaled(
+                        QSize(72, 50),
+                        Qt.AspectRatioMode.KeepAspectRatio,
+                        Qt.TransformationMode.SmoothTransformation,
+                    ),
+                    None,
+                )
+        self._snapshot_cache[cache_key] = cached
         if len(self._snapshot_cache) > 100:
             oldest_key = next(iter(self._snapshot_cache))
             del self._snapshot_cache[oldest_key]
-        return self._snapshot_cache[cache_key]
+        self._apply_snapshot_to_items(event_id, cached)
+
+    def _apply_snapshot_to_items(self, event_id, cached):
+        pixmap, snapshot_error = cached
+        for row in range(self.events.count()):
+            item = self.events.item(row)
+            event = item.data(Qt.ItemDataRole.UserRole)
+            if event.get('id') != event_id:
+                continue
+            item.setIcon(QIcon(pixmap))
+            if snapshot_error:
+                item.setToolTip(f'{item.toolTip()}\n{snapshot_error}')
 
 
 class ZoneSettingsDialog(QDialog):
@@ -1529,13 +1692,15 @@ class ZoneSettingsDialog(QDialog):
 class ZonesPage(QWidget):
     camera_action = Signal(dict)
 
-    def __init__(self, api, refresh, parent=None):
+    def __init__(self, api, refresh, parent=None, api_tasks=None):
         super().__init__(parent)
         self.api = api
+        self.api_tasks = api_tasks
         self.refresh = refresh
         self.cameras = []
         self.zones = []
         self.frames = {}
+        self._has_data = False
         self._color_index = 0
         layout = QVBoxLayout(self)
         title = QLabel('Detection Zones')
@@ -1620,8 +1785,13 @@ class ZonesPage(QWidget):
 
     def set_data(self, cameras, zones):
         selected = self.camera.currentData()
-        self.cameras = list(cameras)
-        self.zones = list(zones)
+        cameras = list(cameras)
+        zones = list(zones)
+        if self._has_data and cameras == self.cameras and zones == self.zones:
+            return
+        self._has_data = True
+        self.cameras = cameras
+        self.zones = zones
         self.camera.blockSignals(True)
         self.camera.clear()
         for camera in cameras:
@@ -1733,12 +1903,17 @@ class ZonesPage(QWidget):
             'color': color,
             **selected,
         }
-        try:
-            self.api.post('/api/zones', payload)
-            self._cancel_drawing()
-            self.refresh()
-        except Exception as error:
-            show_error(self, 'Could not save zone', error)
+        run_api_operation(
+            self.api_tasks,
+            self,
+            lambda: self.api.post('/api/zones', payload),
+            lambda _result: self._zone_saved(),
+            'Could not save zone',
+        )
+
+    def _zone_saved(self):
+        self._cancel_drawing()
+        self.refresh()
 
     def _populate_zones(self):
         self.zone_list.clear()
@@ -1786,11 +1961,14 @@ class ZonesPage(QWidget):
         dialog = ZoneSettingsDialog(zone, self)
         if dialog.exec() != QDialog.DialogCode.Accepted:
             return
-        try:
-            self.api.put(f"/api/zones/{zone['id']}", dialog.values())
-            self.refresh()
-        except Exception as error:
-            show_error(self, 'Could not update zone', error)
+        values = dialog.values()
+        run_api_operation(
+            self.api_tasks,
+            self,
+            lambda: self.api.put(f"/api/zones/{zone['id']}", values),
+            lambda _result: self.refresh(),
+            'Could not update zone',
+        )
 
     def _delete_zone(self, zone):
         answer = QMessageBox.question(
@@ -1800,9 +1978,11 @@ class ZonesPage(QWidget):
         )
         if answer != QMessageBox.StandardButton.Yes:
             return
-        try:
-            self.api.delete(f"/api/zones/{zone['id']}")
-            self.refresh()
-        except Exception as error:
-            show_error(self, 'Could not delete zone', error)
+        run_api_operation(
+            self.api_tasks,
+            self,
+            lambda: self.api.delete(f"/api/zones/{zone['id']}"),
+            lambda _result: self.refresh(),
+            'Could not delete zone',
+        )
 
