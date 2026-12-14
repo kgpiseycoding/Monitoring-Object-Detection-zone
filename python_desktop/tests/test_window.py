@@ -196,6 +196,23 @@ class DesktopWindowTests(unittest.TestCase):
             'enabled': False,
         })
 
+    def test_monitoring_stream_reports_websocket_close_details(self):
+        stream = JsonWebSocketThread(
+            'http://127.0.0.1:8000',
+            '/ws/monitoring',
+        )
+        changes = []
+        stream.connection_changed.connect(
+            lambda connected, message: changes.append((connected, message)),
+        )
+
+        stream._on_close(None, 1001, 'server restart')
+
+        self.assertEqual(
+            changes,
+            [(False, 'WebSocket closed (code 1001): server restart')],
+        )
+
     def test_existing_self_crossing_zone_is_marked_for_redrawing(self):
         page = ZonesPage(_FakeApi(), lambda: None)
         page.set_data(

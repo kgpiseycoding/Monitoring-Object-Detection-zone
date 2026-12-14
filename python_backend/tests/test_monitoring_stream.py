@@ -1,19 +1,80 @@
+import asyncio
 import base64
 import unittest
 from unittest.mock import patch
 
 import cv2
 import numpy as np
+from starlette.websockets import WebSocketDisconnect
 
 from main import (
     _latest_monitoring_frame_payload,
     _monitoring_frame_payload,
+    _prepare_monitoring_camera_preview,
     _update_monitoring_preview_subscription,
+    connected_clients,
+    monitoring_camera_state,
     monitoring_preview_clients,
+    monitoring_ws,
 )
 
 
 class MonitoringStreamTests(unittest.TestCase):
+    def test_monitoring_websocket_accepts_preview_subscription(self):
+        class FakeWebSocket:
+            async def accept(self):
+                pass
+
+            async def receive_text(self):
+                if not hasattr(self, 'received_subscription'):
+                    self.received_subscription = True
+                    return '{"type":"preview_subscription","enabled":true}'
+                self.assert_subscribed()
+                raise WebSocketDisconnect()
+
+            def assert_subscribed(self):
+                if self not in monitoring_preview_clients:
+                    raise AssertionError('Preview subscription was not applied')
+
+        websocket = FakeWebSocket()
+        try:
+            asyncio.run(monitoring_ws(websocket))
+            self.assertNotIn(websocket, connected_clients['monitoring'])
+            self.assertNotIn(websocket, monitoring_preview_clients)
+        finally:
+            connected_clients['monitoring'].discard(websocket)
+            monitoring_preview_clients.discard(websocket)
+
+    def test_preview_state_is_available_before_detection_finishes(self):
+        camera_id = 987654
+        try:
+            monitoring_camera_state.pop(camera_id, None)
+
+            self.assertEqual(
+                _prepare_monitoring_camera_preview(
+                    camera_id,
+                    'Test camera',
+                    [],
+                ),
+                ('Test camera', [], []),
+            )
+            detections = [{'object_name': 'person'}]
+            monitoring_camera_state[camera_id] = (
+                'Old camera name',
+                detections,
+                ['old zone'],
+            )
+            self.assertEqual(
+                _prepare_monitoring_camera_preview(
+                    camera_id,
+                    'Test camera',
+                    ['current zone'],
+                ),
+                ('Test camera', detections, ['current zone']),
+            )
+        finally:
+            monitoring_camera_state.pop(camera_id, None)
+
     def test_preview_subscription_controls_frame_delivery(self):
         client = object()
         try:

@@ -1,5 +1,6 @@
 import asyncio
 import base64
+import json
 import logging
 import os
 from pathlib import Path
@@ -66,6 +67,17 @@ def _detection_loop_sleep_duration(loop_duration):
     if loop_duration >= DETECTION_LOOP_INTERVAL_SECONDS:
         return DETECTION_LOOP_INTERVAL_SECONDS
     return DETECTION_LOOP_INTERVAL_SECONDS - loop_duration
+
+
+def _prepare_monitoring_camera_preview(camera_id, camera_name, zones):
+    previous_state = monitoring_camera_state.get(camera_id)
+    state = (
+        camera_name,
+        previous_state[1] if previous_state is not None else [],
+        zones,
+    )
+    monitoring_camera_state[camera_id] = state
+    return state
 
 
 @app.on_event('startup')
@@ -176,6 +188,11 @@ async def background_detection_loop():
                 if camera['status'] != 'connected':
                     continue
                 camera_zones = zones_by_camera.get(camera['id'], [])
+                _prepare_monitoring_camera_preview(
+                    camera['id'],
+                    camera['name'],
+                    camera_zones,
+                )
                 detections, _ = await asyncio.to_thread(
                     processor.process,
                     camera['id'],
@@ -244,6 +261,9 @@ async def background_preview_loop():
                         try:
                             await ws.send_json(frame_payload)
                         except Exception:
+                            logger.exception(
+                                'Could not send a monitoring preview frame.',
+                            )
                             connected_clients['monitoring'].discard(ws)
                             monitoring_preview_clients.discard(ws)
         except Exception:

@@ -1,5 +1,6 @@
 import base64
 import json
+import logging
 import time
 from urllib.parse import urlsplit, urlunsplit
 
@@ -9,6 +10,7 @@ from websocket import WebSocketApp
 
 
 _MONITORING_FRAME_MIN_INTERVAL_SECONDS = 0.15
+logger = logging.getLogger(__name__)
 
 
 def websocket_url(base_url, path):
@@ -104,9 +106,16 @@ class JsonWebSocketThread(QThread):
 
     def _on_error(self, _socket, error):
         self._is_connected = False
+        logger.warning('%s WebSocket failed: %s', self.path, error)
         self.connection_changed.emit(False, str(error))
 
-    def _on_close(self, _socket, _status, _message):
+    def _on_close(self, _socket, status, message):
         self._is_connected = False
-        self.connection_changed.emit(False, 'Stream disconnected.')
+        detail = 'WebSocket closed'
+        if status is not None:
+            detail += f' (code {status})'
+        if message:
+            detail += f': {message}'
+        logger.info('%s %s', self.path, detail)
+        self.connection_changed.emit(False, detail)
 
