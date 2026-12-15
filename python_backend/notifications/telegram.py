@@ -68,6 +68,39 @@ class TelegramNotifier:
             and os.getenv('TELEGRAM_CHAT_ID')
         )
 
+    def send_test_message(self) -> tuple[bool, str]:
+        token = os.getenv('TELEGRAM_BOT_TOKEN')
+        chat_id = os.getenv('TELEGRAM_CHAT_ID')
+        if not token or not chat_id:
+            return False, 'Telegram bot token or chat ID is not configured.'
+
+        url = f'https://api.telegram.org/bot{token}/sendMessage'
+        try:
+            response = httpx.post(
+                url,
+                json={
+                    'chat_id': chat_id,
+                    'text': 'Live Monitoring Telegram test successful.',
+                },
+                timeout=10.0,
+            )
+        except httpx.HTTPError as error:
+            return False, f'Telegram connection failed: {type(error).__name__}'
+
+        try:
+            result = response.json()
+        except ValueError:
+            result = None
+
+        description = (
+            result.get('description')
+            if isinstance(result, dict)
+            else None
+        )
+        if not response.is_success or not isinstance(result, dict) or result.get('ok') is not True:
+            return False, description or f'Telegram returned HTTP {response.status_code}'
+        return True, 'Telegram test message sent.'
+
     def send_photo(self, photo: bytes, caption: str) -> bool:
         token = os.getenv('TELEGRAM_BOT_TOKEN')
         chat_id = os.getenv('TELEGRAM_CHAT_ID')

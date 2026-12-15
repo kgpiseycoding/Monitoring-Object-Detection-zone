@@ -158,6 +158,7 @@ class MonitoringStreamTests(unittest.TestCase):
 
         def encode_jpeg(_extension, frame, _options):
             encoded_frame['shape'] = frame.shape
+            encoded_frame['options'] = _options
             return True, np.array([1, 2, 3], dtype=np.uint8)
 
         with (
@@ -172,9 +173,13 @@ class MonitoringStreamTests(unittest.TestCase):
                 [],
             )
 
-        self.assertEqual(annotated['shape'], (360, 640, 3))
-        self.assertEqual(annotated['bbox'], [50.0, 40.0, 250.0, 300.0])
-        self.assertEqual(encoded_frame['shape'], (360, 640, 3))
+        self.assertEqual(annotated['shape'], (720, 1280, 3))
+        self.assertEqual(
+            annotated['bbox'],
+            [100.0, 80.0, 500.0, 600.0],
+        )
+        self.assertEqual(encoded_frame['shape'], (720, 1280, 3))
+        self.assertEqual(encoded_frame['options'][-1], 92)
         self.assertEqual(payload['detections'], [detection])
 
     def test_preview_payload_skips_cameras_without_a_captured_frame(self):

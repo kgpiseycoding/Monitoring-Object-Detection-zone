@@ -59,7 +59,7 @@ logger = logging.getLogger(__name__)
 TELEGRAM_SEND_INTERVAL_SECONDS = 1
 DETECTION_LOOP_INTERVAL_SECONDS = 0.2
 MONITORING_PREVIEW_INTERVAL_SECONDS = 1 / 10
-MONITORING_PREVIEW_MAX_DIMENSION = 640
+MONITORING_PREVIEW_MAX_DIMENSION = 1280
 monitoring_camera_state = {}
 
 
@@ -308,7 +308,7 @@ def _latest_monitoring_frame_payload(
     encoded, jpeg = cv2.imencode(
         '.jpg',
         frame,
-        [int(cv2.IMWRITE_JPEG_QUALITY), 65],
+        [int(cv2.IMWRITE_JPEG_QUALITY), 92],
     )
     if not encoded:
         return None

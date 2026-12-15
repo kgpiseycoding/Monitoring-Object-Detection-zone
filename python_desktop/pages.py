@@ -1004,6 +1004,7 @@ class SettingsPage(QWidget):
         telegram_layout = QHBoxLayout(telegram_buttons)
         telegram_layout.setContentsMargins(0, 0, 0, 0)
         telegram_layout.addWidget(make_button('Save Telegram settings', self._save_telegram))
+        telegram_layout.addWidget(make_button('Send test message', self._send_telegram_test))
         telegram_layout.addWidget(make_button('Remove credentials', self._clear_telegram))
         form.addRow('', telegram_buttons)
         self.alerts = QCheckBox('Play sound when a detection capture is recorded')
@@ -1112,6 +1113,19 @@ class SettingsPage(QWidget):
             self,
             'Settings saved',
             'Telegram settings saved.',
+        )
+
+    def _send_telegram_test(self):
+        run_api_operation(
+            self.api_tasks,
+            self,
+            lambda: self.api.post('/api/telegram/test', {}),
+            lambda result: QMessageBox.information(
+                self,
+                'Telegram test',
+                result.get('detail', 'Telegram test message sent.'),
+            ),
+            'Telegram test failed',
         )
 
     def _clear_telegram(self):

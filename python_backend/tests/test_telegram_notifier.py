@@ -45,6 +45,27 @@ class TelegramPhotoQueueTests(unittest.TestCase):
 
 
 class TelegramNotifierTests(unittest.TestCase):
+    @patch.dict(
+        os.environ,
+        {'TELEGRAM_BOT_TOKEN': 'test-token', 'TELEGRAM_CHAT_ID': '12345'},
+        clear=True,
+    )
+    @patch('notifications.telegram.httpx.post')
+    def test_sends_connection_test_message(self, post):
+        post.return_value = Mock(
+            is_success=True,
+            status_code=200,
+        )
+        post.return_value.json.return_value = {'ok': True}
+
+        sent, detail = TelegramNotifier().send_test_message()
+
+        self.assertTrue(sent)
+        self.assertIn('sent', detail.lower())
+        self.assertEqual(
+            post.call_args.args,
+            ('https://api.telegram.org/bottest-token/sendMessage',),
+        )
     @patch.dict(os.environ, {}, clear=True)
     def test_is_disabled_without_credentials(self):
         notifier = TelegramNotifier()

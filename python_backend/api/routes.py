@@ -12,6 +12,7 @@ from events.store import EventStore
 from notifications.telegram import (
     get_telegram_settings,
     update_telegram_settings,
+    TelegramNotifier,
 )
 from zones.manager import ZoneManager
 
@@ -88,6 +89,14 @@ def update_settings(payload: SettingsUpdate):
             status_code=500,
             detail='Could not save Telegram credentials',
         ) from error
+
+
+@router.post('/telegram/test')
+def test_telegram():
+    sent, detail = TelegramNotifier().send_test_message()
+    if not sent:
+        raise HTTPException(status_code=502, detail=detail)
+    return {'status': 'ok', 'detail': detail}
 
 
 @router.post('/cameras')
