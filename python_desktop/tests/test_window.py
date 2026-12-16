@@ -173,6 +173,19 @@ class DesktopWindowTests(unittest.TestCase):
         self.assertIsInstance(received[0]['frame'], QImage)
         self.assertEqual(received[0]['frame'].size(), source.size())
 
+        stream._last_frame_at[1] = 1.0
+        with patch(
+            'python_desktop.streams.time.monotonic',
+            return_value=1.06,
+        ):
+            stream._on_message(None, json.dumps({
+                'type': 'frame',
+                'camera_id': 1,
+                'frame': frame_data,
+            }))
+
+        self.assertEqual(len(received), 2)
+
     def test_preview_subscription_tracks_visible_pages(self):
         stream = JsonWebSocketThread(
             'http://127.0.0.1:8000',
@@ -316,6 +329,8 @@ class DesktopWindowTests(unittest.TestCase):
         self.assertIn('Gate', labels)
         self.assertIn('IN: 2', labels)
         self.assertIn('OUT: 1', labels)
+        self.assertEqual(page.entries.text(), 'Entries: 2')
+        self.assertEqual(page.exits.text(), 'Exits: 1')
         page.close()
 
     def test_events_video_column_has_one_click_play_and_recording_status(self):
@@ -399,6 +414,17 @@ class DesktopWindowTests(unittest.TestCase):
         self.assertIn('Showing 1 of 4 events', page.event_count.text())
         page._open_row(0, 0)
         self.assertEqual(opened_events, [page.visible_events[0]])
+
+        page.event_type_filter.setCurrentIndex(
+            page.event_type_filter.findData('EXIT'),
+        )
+        self.assertEqual(page.table.rowCount(), 0)
+
+        page.object_filter.setCurrentIndex(0)
+        page.camera_filter.setCurrentIndex(0)
+        page.zone_filter.setCurrentIndex(0)
+        self.assertEqual(page.table.rowCount(), 1)
+        self.assertEqual(page.visible_events[0]['id'], 3)
         page.close()
 
     def test_events_page_can_filter_legacy_events_without_a_zone(self):

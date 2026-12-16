@@ -1039,7 +1039,7 @@ class SettingsPage(QWidget):
         self.threshold.blockSignals(True)
         self.alerts.setChecked(settings.get('alert_notifications', True))
         self.protection.setChecked(settings.get('restricted_zone_protection', True))
-        self.threshold.setValue(float(settings.get('confidence_threshold', 0.35)))
+        self.threshold.setValue(float(settings.get('confidence_threshold', 0.5)))
         if not self.chat_id.hasFocus():
             self.chat_id.setText(settings.get('telegram_chat_id', ''))
         configured = settings.get('telegram_configured', False)

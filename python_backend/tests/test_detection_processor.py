@@ -124,7 +124,7 @@ class DetectionProcessorTests(unittest.TestCase):
         )
         self.assertEqual(crop.shape[:2], (32, 32))
         self.assertNotIn('classes', processor.model.predict.call_args.kwargs)
-        self.assertEqual(processor.model.predict.call_args.kwargs['conf'], 0.25)
+        self.assertEqual(processor.model.predict.call_args.kwargs['conf'], 0.5)
         self.assertEqual(processor.model.predict.call_args.kwargs['imgsz'], 512)
         self.assertIn('device', processor.model.predict.call_args.kwargs)
         self.assertIsNotNone(frame)

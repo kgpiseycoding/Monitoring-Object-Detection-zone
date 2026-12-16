@@ -179,7 +179,7 @@ class MonitoringStreamTests(unittest.TestCase):
             [100.0, 80.0, 500.0, 600.0],
         )
         self.assertEqual(encoded_frame['shape'], (720, 1280, 3))
-        self.assertEqual(encoded_frame['options'][-1], 92)
+        self.assertEqual(encoded_frame['options'][-1], 85)
         self.assertEqual(payload['detections'], [detection])
 
     def test_preview_payload_skips_cameras_without_a_captured_frame(self):

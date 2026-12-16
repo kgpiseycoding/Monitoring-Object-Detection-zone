@@ -57,16 +57,14 @@ telegram_photo_queue = TelegramMediaQueue()
 telegram_workers = []
 logger = logging.getLogger(__name__)
 TELEGRAM_SEND_INTERVAL_SECONDS = 1
-DETECTION_LOOP_INTERVAL_SECONDS = 0.2
-MONITORING_PREVIEW_INTERVAL_SECONDS = 1 / 10
+DETECTION_LOOP_INTERVAL_SECONDS = 0.1
+MONITORING_PREVIEW_INTERVAL_SECONDS = 1 / 20
 MONITORING_PREVIEW_MAX_DIMENSION = 1280
 monitoring_camera_state = {}
 
 
 def _detection_loop_sleep_duration(loop_duration):
-    if loop_duration >= DETECTION_LOOP_INTERVAL_SECONDS:
-        return DETECTION_LOOP_INTERVAL_SECONDS
-    return DETECTION_LOOP_INTERVAL_SECONDS - loop_duration
+    return max(0.0, DETECTION_LOOP_INTERVAL_SECONDS - loop_duration)
 
 
 def _prepare_monitoring_camera_preview(camera_id, camera_name, zones):
@@ -308,7 +306,7 @@ def _latest_monitoring_frame_payload(
     encoded, jpeg = cv2.imencode(
         '.jpg',
         frame,
-        [int(cv2.IMWRITE_JPEG_QUALITY), 92],
+        [int(cv2.IMWRITE_JPEG_QUALITY), 85],
     )
     if not encoded:
         return None

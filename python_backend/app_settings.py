@@ -4,7 +4,7 @@ from database.db import get_connection
 DEFAULT_SETTINGS = {
     'alert_notifications': True,
     'restricted_zone_protection': True,
-    'confidence_threshold': 0.35,
+    'confidence_threshold': 0.5,
 }
 
 

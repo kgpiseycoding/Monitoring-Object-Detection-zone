@@ -22,6 +22,7 @@ class AppSettingsTests(unittest.TestCase):
 
     def test_defaults_are_available_and_updates_persist(self):
         self.assertEqual(self.settings.get(), DEFAULT_SETTINGS)
+        self.assertEqual(self.settings.get()['confidence_threshold'], 0.5)
 
         updated = self.settings.update({
             'alert_notifications': False,

@@ -154,7 +154,7 @@ class DetectionProcessor:
         camera_id: int,
         source_url: str,
         zones=None,
-        confidence_threshold=0.25,
+        confidence_threshold=0.5,
         encode_frame=True,
     ):
         frame = self._read_frame(camera_id, source_url)
