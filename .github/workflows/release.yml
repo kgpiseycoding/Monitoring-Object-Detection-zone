@@ -35,7 +35,7 @@ jobs:
   macos:
     name: Build macOS DMG
     needs: version
-    runs-on: macos-latest
+    runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@v4
       - name: Build versioned macOS DMG
