@@ -1,9 +1,12 @@
 from collections import Counter
+import math
 import time
 
 _CLASS_HISTORY_SIZE = 5
 _MIN_CLASS_VOTES = 3
 _CROSS_CLASS_MATCH_THRESHOLD = 0.55
+_MOTION_MATCH_MAX_SECONDS = 1.0
+_MOTION_MATCH_DISTANCE_RATIO = 0.75
 
 
 class ObjectTracker:
@@ -37,11 +40,27 @@ class ObjectTracker:
                     if same_class
                     else self.cross_class_match_threshold
                 )
-                if overlap >= threshold:
+                center_distance = float('inf')
+                motion_match = False
+                if same_class:
+                    elapsed = current_time - track['last_seen']
+                    if elapsed <= _MOTION_MATCH_MAX_SECONDS:
+                        predicted_center = _predicted_center(track, elapsed)
+                        center_distance = _distance(
+                            predicted_center,
+                            _box_center(detection['bbox']),
+                        )
+                        motion_distance = _MOTION_MATCH_DISTANCE_RATIO * max(
+                            _box_diagonal(track['bbox']),
+                            _box_diagonal(detection['bbox']),
+                        )
+                        motion_match = center_distance <= motion_distance
+                if overlap >= threshold or motion_match:
                     candidates.append(
                         (
                             0 if same_class else 1,
                             -overlap,
+                            center_distance,
                             track_id,
                             detection_index,
                         ),
@@ -54,6 +73,7 @@ class ObjectTracker:
         for (
             _class_priority,
             _negative_overlap,
+            _center_distance,
             track_id,
             detection_index,
         ) in candidates:
@@ -76,6 +96,8 @@ class ObjectTracker:
                     'class_confirmed': False,
                     'confidence': detection.get('confidence'),
                     'bbox': list(detection['bbox']),
+                    'center': _box_center(detection['bbox']),
+                    'velocity': (0.0, 0.0),
                     'last_seen': current_time,
                 }
             else:
@@ -115,6 +137,16 @@ class ObjectTracker:
 
                 detection['object_name'] = track['object_name']
                 detection['confidence'] = track['confidence']
+                current_center = _box_center(detection['bbox'])
+                elapsed = current_time - track['last_seen']
+                if elapsed > 0:
+                    track['velocity'] = (
+                        (current_center[0] - track['center'][0]) / elapsed,
+                        (current_center[1] - track['center'][1]) / elapsed,
+                    )
+                else:
+                    track['velocity'] = (0.0, 0.0)
+                track['center'] = current_center
                 track['bbox'] = list(detection['bbox'])
                 track['last_seen'] = current_time
 
@@ -144,3 +176,27 @@ def _intersection_over_union(first, second):
     )
     union = first_area + second_area - intersection
     return intersection / union if union else 0.0
+
+
+def _box_center(box):
+    return (
+        (box[0] + box[2]) / 2,
+        (box[1] + box[3]) / 2,
+    )
+
+
+def _box_diagonal(box):
+    return math.hypot(box[2] - box[0], box[3] - box[1])
+
+
+def _distance(first, second):
+    return math.hypot(first[0] - second[0], first[1] - second[1])
+
+
+def _predicted_center(track, elapsed):
+    center = track['center']
+    velocity = track['velocity']
+    return (
+        center[0] + velocity[0] * elapsed,
+        center[1] + velocity[1] * elapsed,
+    )

@@ -268,6 +268,10 @@ class VideoCanvas(QWidget):
 
     def paintEvent(self, _event):
         painter = QPainter(self)
+        painter.setRenderHint(
+            QPainter.RenderHint.SmoothPixmapTransform,
+            True,
+        )
         painter.fillRect(self.rect(), QColor('#05080e'))
         image_rect = self._image_rect()
         if not self._pixmap.isNull():

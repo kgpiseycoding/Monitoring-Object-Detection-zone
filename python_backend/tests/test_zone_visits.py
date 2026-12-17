@@ -6,6 +6,7 @@ import cv2
 import numpy as np
 
 from events.visits import ZoneVisitManager
+from tracking.object_tracker import ObjectTracker
 
 
 class _FakeEventStore:
@@ -176,6 +177,38 @@ class ZoneVisitManagerTests(unittest.TestCase):
             [event['event_type'] for event in confirmed_events],
             ['ENTER'],
         )
+
+    def test_fast_moving_subject_does_not_create_duplicate_visits(self):
+        tracker = ObjectTracker()
+        events = []
+        boxes = (
+            [10, 10, 40, 60],
+            [35, 10, 65, 60],
+            [60, 10, 90, 60],
+            [85, 10, 115, 60],
+        )
+
+        for now, bbox in enumerate(boxes):
+            tracked = tracker.update(
+                [self.person(0, (0.5, 0.5), bbox=bbox)],
+                camera_id=1,
+                now=now / 10,
+            )
+            frame_events, _ = self.manager.process_frame(
+                1,
+                'Front',
+                [self.zone],
+                tracked,
+                self.frame,
+                now=now / 10,
+            )
+            events.extend(frame_events)
+
+        self.assertEqual(
+            [event['event_type'] for event in events],
+            ['ENTER'],
+        )
+        self.assertEqual(len(self.manager._active), 1)
 
     def test_class_flicker_does_not_hide_an_active_filtered_visit(self):
         self.manager.process_frame(

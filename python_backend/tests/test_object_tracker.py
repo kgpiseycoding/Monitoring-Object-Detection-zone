@@ -47,6 +47,27 @@ class ObjectTrackerTests(unittest.TestCase):
         self.assertEqual(original, within_grace)
         self.assertNotEqual(original, after_grace)
 
+    def test_keeps_id_when_a_subject_moves_faster_than_box_overlap(self):
+        tracker = ObjectTracker()
+        first = tracker.update(
+            [self.detection([10, 10, 40, 60])],
+            camera_id=1,
+            now=0,
+        )[0]['track_id']
+        second = tracker.update(
+            [self.detection([35, 10, 65, 60])],
+            camera_id=1,
+            now=0.1,
+        )[0]['track_id']
+        third = tracker.update(
+            [self.detection([60, 10, 90, 60])],
+            camera_id=1,
+            now=0.2,
+        )[0]['track_id']
+
+        self.assertEqual(first, second)
+        self.assertEqual(second, third)
+
     def test_stabilizes_transient_class_changes_on_the_same_track(self):
         tracker = ObjectTracker()
         tracked = []

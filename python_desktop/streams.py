@@ -9,7 +9,7 @@ from PySide6.QtGui import QImage
 from websocket import WebSocketApp
 
 
-_MONITORING_FRAME_MIN_INTERVAL_SECONDS = 1 / 20
+_MONITORING_FRAME_MIN_INTERVAL_SECONDS = 1 / 30
 logger = logging.getLogger(__name__)
 
 
